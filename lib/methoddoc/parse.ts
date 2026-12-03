@@ -1,5 +1,5 @@
 import type { DocTable, ExtractedDoc } from "./extract";
-import { comboLabel, compactCombos, compactSurvivors, crowdLabel, eventRate, generateFormulas, isAutoKeepLabel, keepLabel, legacyRateSymbols, rateSymbols, syncFromSurvivors } from "./formulas";
+import { comboLabel, comboModels, compactCombos, compactSurvivors, crowdLabel, eventRate, generateFormulas, isAutoKeepLabel, keepLabel, legacyRateSymbols, rateSymbols, syncFromSurvivors } from "./formulas";
 import { FORMULA_MARK, NOTE_MARK } from "./render";
 import { coverFields, emptySpec, hasProduct, RATE_ROLE_LABEL, validateSpec, type BenefitSpec, type Confidence, type EntryRow, type Evidence, type ExpenseItem, type ExtraSection, type FormulaSpec, type MethodSpec, type ParseResult, type ProductInfo, type RateRef, type RateRole, type SurvivorSpec } from "./spec";
 
@@ -35,11 +35,11 @@ export function pickRate(text: string): { value: number; raw: string } | null {
 export function parseRate(raw: string): number | null {
   const s = raw.replace(/\s/g, "").replace(/[％﹪]/g, "%");
   let m = new RegExp(`^${NUM}%$`).exec(s);
-  if (m) return n(m[1]) / 100;
+  if (m) return Number(`${m[1].replace(/,/g, "")}e-2`);   // 2.7 / 100 = 0.027000000000000003 — 자리만 옮겨 2.7% = 27/1000 과 같게
   m = new RegExp(`^${NUM}/${NUM}$`).exec(s);
   if (m) { const d = n(m[2]); return d ? n(m[1]) / d : null; }
   m = new RegExp(`^${NUM}(?:‰|퍼밀)$`).exec(s);
-  if (m) return n(m[1]) / 1000;
+  if (m) return Number(`${m[1].replace(/,/g, "")}e-3`);
   m = new RegExp(`^${NUM}$`).exec(s);
   if (m) { const v = n(m[1]); return v > 1 ? null : v; }   // 맨 숫자는 1 이하일 때만 비율로 본다
   return null;
@@ -404,7 +404,7 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
   /** 위험률 기호로 보이는데 위험률을 못 찾은 것 — 식의 계열(l · d · D · N · C …)은 아니다 */
   const STRUCT = /^(l|d|D|N|C|M|S|V|W|F|H|E|P|G|v)$/;
   // 위험률 합성 — "Q^(j)" → 위험률 id 들(안의 R 은 펼친다)과 이름
-  const combos = new Map<string, { j: number; ids: string[]; name?: string }>();
+  const combos = new Map<string, { j: number; ids: string[]; name?: string; line: string }>();
   const symKey = (x: { letter: string; n?: string }) => `${x.letter}^(${x.n ?? ""})`;
   const idsOf = (text: string) => {
     const out: string[] = [];
@@ -415,7 +415,7 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
     const [lhs, rhs] = (r[2] ?? "").split("=");
     const sym = lhs ? symsIn(lhs).find((x) => (x.letter === "Q" || x.letter === "R") && x.n) : undefined;
     if (!sym || !rhs) continue;
-    combos.set(symKey(sym), { j: Number(sym.n), ids: idsOf(rhs), name: (r[1] ?? "").trim() || undefined });
+    combos.set(symKey(sym), { j: Number(sym.n), ids: idsOf(rhs), name: (r[1] ?? "").trim() || undefined, line: (r[2] ?? "").trim() });
   }
   const kOf = (text: string, re: RegExp) => { const m = re.exec(normFormula(text)); return m ? Number(m[1]) : undefined; };
   // 유지자 이름 — 앞 문단 "(k) l^{(k)}_x — 이름" (첨자 순서는 Word 마다 다르다)
@@ -517,6 +517,22 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
     const name = c.name && c.name !== comboLabel(c.ids.map((id) => spec.rates.find((r) => r.id === id)!)) ? c.name : undefined;
     return { id: `c${c.j}`, ...(name ? { name } : {}), rateIds: c.ids };
   });
+  // 결합 규칙으로 만들어지지 않는 식(암발생률 × (1 − 종류별 발생비율) 처럼)은 그 합성의 식으로 둔다
+  if (spec.combos) {
+    const auto = comboModels(spec), cur = rateSymbols(spec);
+    // 견주기 전에 기호를 지금 기호로(옛 판 q · r^{(i)} 문서도) · 합성 차례 j 도 맞춘다
+    const canon = (line: string, j: number, mj: number) => normFormula(line).replace(/(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)_x\+t(?:\^\((\d+)\))?/g, (all, letter: string, n?: string) => {
+      if (letter === "Q" || letter === "R") return n === String(j) ? `${letter}_x+t^(${mj})` : all;
+      const id = rateOfSym({ letter, n }), s = id ? cur.get(id) : undefined;
+      return s ? normFormula(`${s}_{x+t}`) : all;
+    });
+    for (const c of spec.combos) {
+      const doc = byJ.get(Number(c.id.slice(1))), m = auto.find((x) => x.id === c.id);
+      if (!doc || !m || !doc.line.includes("=")) continue;
+      const mine = canon(doc.line, doc.j, m.j);
+      if (!m.rows.some((r) => canon(r.line, m.j, m.j) === mine)) c.formula = doc.line.slice(doc.line.indexOf("=") + 1).trim();
+    }
+  }
   spec.combos?.forEach((c, i) => evidence.push({ path: `combos[${i}]`, label: "위험률 합성", value: c.name ?? c.id, raw: c.rateIds.join(" · "), source: "위험률 합성 표", confidence: "high" }));
   spec.survivors = survivors.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))).map(({ payAll, ...x }) => (payAll ? { ...x, payFor: [...units] } : x));
   return true;

@@ -212,7 +212,7 @@ const illsOf = (spec: MethodSpec, ids: string[]) => ids.filter((id) => { const r
 
 /** 적힌 위험률 합성이 유지자·보험금에서 만들어지는 것과 같으면 지운다(이름을 준 것 · 보험금이 고른 것은 둔다) — 되읽은 문서가 옛 조건과 같은 모양으로 */
 export function compactCombos(spec: MethodSpec): MethodSpec {
-  if (!spec.combos?.length || spec.combos.some((c) => c.name) || spec.benefits.some((b) => spec.combos!.some((c) => c.id === b.rateId))) return spec;
+  if (!spec.combos?.length || spec.combos.some((c) => c.name || c.formula) || spec.benefits.some((b) => spec.combos!.some((c) => c.id === b.rateId))) return spec;
   const plain: MethodSpec = { ...spec, combos: undefined };
   const view = (cs: ComboSpec[]) => JSON.stringify(cs.map((c) => [c.id, idsKey(c.rateIds)]));
   return view(combosOf(plain)) === view(combosOf(spec)) ? plain : spec;
@@ -247,11 +247,16 @@ export function comboModels(spec: MethodSpec): ComboModel[] {
     const label = c.name?.trim() || comboLabel(rates);
     const rows: ComboModel["rows"] = [];
     const qd = !ds.length ? "" : ds.length === 1 ? at(ds[0]) : `( ${productText(ds)} )`;
-    if (is.length > 1) rows.push({ sym: `R${sup}`, label: ds.length ? comboLabel(rates.filter((r) => r.role !== "death")) : label, line: `R${sup}_{x+t} = ${productText(is)}` });
-    const R = is.length > 1 ? `R${sup}_{x+t}` : is.length ? at(is[0]) : "";
-    if (qd && R) rows.push({ sym: `Q${sup}`, label, line: `Q${sup}_{x+t} = min( 1, ${withDeath(qd, R)} )` });
-    else if (ds.length > 1) rows.push({ sym: `Q${sup}`, label, line: `Q${sup}_{x+t} = min( 1, ${productText(ds)} )` });
-    else if (!rows.length && syms.length) rows.push({ sym: `${ds.length ? "Q" : "R"}${sup}`, label, line: `${ds.length ? "Q" : "R"}${sup}_{x+t} = ${at(syms[0].sym)}` });
+    const own = c.formula?.trim();
+    // 조건에 식을 적은 합성 — 결합 규칙 대신 그 식 한 줄(암발생률 × (1 − 종류별 발생비율) 처럼 곱·겹침 절반으로 못 적는 것)
+    if (own) rows.push({ sym: `${ds.length ? "Q" : "R"}${sup}`, label, line: `${ds.length ? "Q" : "R"}${sup}_{x+t} = ${own}` });
+    else {
+      if (is.length > 1) rows.push({ sym: `R${sup}`, label: ds.length ? comboLabel(rates.filter((r) => r.role !== "death")) : label, line: `R${sup}_{x+t} = ${productText(is)}` });
+      const R = is.length > 1 ? `R${sup}_{x+t}` : is.length ? at(is[0]) : "";
+      if (qd && R) rows.push({ sym: `Q${sup}`, label, line: `Q${sup}_{x+t} = min( 1, ${withDeath(qd, R)} )` });
+      else if (ds.length > 1) rows.push({ sym: `Q${sup}`, label, line: `Q${sup}_{x+t} = min( 1, ${productText(ds)} )` });
+      else if (!rows.length && syms.length) rows.push({ sym: `${ds.length ? "Q" : "R"}${sup}`, label, line: `${ds.length ? "Q" : "R"}${sup}_{x+t} = ${at(syms[0].sym)}` });
+    }
     const main = rows[rows.length - 1]?.sym ?? `R${sup}`;
     const index = (spec.combos ?? []).findIndex((x) => x.id === c.id);
     return { id: c.id, j, sym: main, ...(rows.length > 1 ? { ill: rows[0].sym } : {}), label, index, rates, syms, rows, lines: rows.map((r) => r.line) };
@@ -468,7 +473,8 @@ export function benefitModels(spec: MethodSpec): BenefitModel[] {
  * spec 은 withFormulas 를 거친 것 — 고친 식(edited)을 알아본다.
  */
 export function pvbLines(spec: MethodSpec, models: BenefitModel[]): string[] {
-  const sLine = (text?: string) => text?.split("\n").find((l) => l.startsWith("S_t ="));
+  const lineOf = (text: string | undefined, head: string) => text?.split("\n").find((l) => l.startsWith(head));
+  const sLine = (text?: string) => lineOf(text, "S_t =");
   const at = (mo: number) => (!mo ? "M_x" : `M_{x+${mo % 3 === 0 ? String(mo / 12) : `${mo}/12`}}`);
   const special: string[] = [];
   const terms = models.map((m) => {
@@ -478,6 +484,12 @@ export function pvbLines(spec: MethodSpec, models: BenefitModel[]): string[] {
     const tail = !spec.savings && (!b.endAge || b.endAge >= WHOLE_LIFE_AGE) ? "" : " − M_{x+n}";
     const own = spec.formulas.find((f) => f.key === `benefit:${b.id}` && f.edited);
     const s = sLine(own?.text);
+    // 누계 M 을 고친 보장(만기 지급을 더한 것 등)은 그 M 줄을 그대로 싣고 PVB 는 M_x — 면책·삭감은 그 식의 S_u 에 들어 있다
+    const mLine = lineOf(own?.text, "M_{x+t} =");
+    if (mLine && mLine !== lineOf(m.lines.join("\n"), "M_{x+t} =")) {
+      special.push(b.name, ...(s && s !== sLine(m.lines.join("\n")) ? [s] : []), mLine);
+      return `${k}M_x`;
+    }
     if (b.steps?.length || b.points?.length || (s && s !== sLine(m.lines.join("\n")))) {
       special.push(b.name, s ?? sLine(m.lines.join("\n"))!);
       return `${k}Σ_{u=0}^{n−1} S_u·C_{x+u}`;

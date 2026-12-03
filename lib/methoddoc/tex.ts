@@ -1,4 +1,4 @@
-import type { DocTable, ExtractedDoc } from "./extract";
+import { unbrace, type DocTable, type ExtractedDoc } from "./extract";
 import { FORMULA_MARK, NOTE_MARK, type DocSection } from "./render";
 
 /**
@@ -143,7 +143,7 @@ export function unTexMath(s: string): string {
   for (let k = 0; k < 3; k++) t = t.replace(/\{\\text\{([^{}]*)\}\}/g, "{$1}").replace(/\\text\{([^{}]*)\}/g, "$1");
   // 그리스 글자 명령 뒤 빈칸은 이름에 붙은 것만 먹는다 — "\gamma - \alpha" 가 "γ− α" 가 되지 않게
   for (const [re, to] of MATH_BACK) t = t.replace(new RegExp(re.source.replace(/\\s\?$/, "(?:\\s(?![-−+=]))?"), re.flags), to);
-  t = t.replace(/([_^])\{([A-Za-z0-9α-ωΑ-Ω′'*]+)\}/g, "$1$2");
+  t = unbrace(t);
   // 아래첨자 숫자가 이름의 한 부분인 것은 되돌린다 — round₆(자리수) · G₁(1원당 6자리). 그대로 두면 calc 가 round_6 · G_1 을 자리 첨자로 읽는다
   // ponytail: 문법이 정한 두 이름만 — 사용자가 만든 이름(P₁)까지 지키려면 toTex 가 ₁ 과 _{1} 을 다르게 적어야 한다
   t = t.replace(/\b(round|G)_([0-9])(?![0-9A-Za-z가-힣])/g, (_, a: string, d: string) => a + String.fromCharCode(0x2080 + Number(d)));

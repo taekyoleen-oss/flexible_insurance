@@ -187,7 +187,9 @@ export function sheetParts(s: CalcSheet): { rates: Col[]; discount: Col[]; steps
   pick(survSyms).forEach(pull);
   return { rates, discount, steps: {
     surv: { cols: inOrder([...rest.filter((x) => early.has(x.sym)), ...pick(survSyms)]), scalars: [] },
-    ben: { cols: inOrder([...pick(BEN), ...rest.filter((x) => !early.has(x.sym))]), scalars: [] },
+    // 표준 밖 한 값(생활비 현가 h …)은 보험금 단계의 계열보다 먼저 — 보험금 식이 그 값을 쓴다
+    // ponytail: 계열을 쓰는 표준 밖 한 값은 아직 없다 — 생기면 cover 단계로 옮긴다
+    ben: { cols: inOrder([...pick(BEN), ...rest.filter((x) => !early.has(x.sym))]), scalars: s.scalars.filter((x) => ![...COVER, ...PAY, ...PREM, ...RES_SC].includes(x.sym)) },
     cover: { cols: [], scalars: sc(COVER) }, pay: { cols: [], scalars: sc(PAY) }, prem: { cols: [], scalars: sc(PREM) },
     res: { cols: pick(RESERVE), scalars: sc(RES_SC) },
   } };

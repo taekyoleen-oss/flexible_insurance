@@ -122,8 +122,9 @@ export function hwpEquation(script: string): string {
   return s.replace(/\u0001(\d+)\u0002/g, (_, i: string) => quoted[Number(i)]).replace(/\s+/g, " ").trim();
 }
 
-/** 수식에서 되돌린 표기의 한 토막 묶음은 중괄호를 뗀다 — α_{S} → α_S, v^{t} → v^t (이 모듈의 평문 표기와 같게 — 한글 위첨자 W^{표준} 은 묶은 채로) */
-export const unbrace = (s: string) => s.replace(/([_^])\{([A-Za-z0-9α-ωΑ-Ω′'*]+)\}/g, "$1$2");
+/** 수식에서 되돌린 표기의 한 토막 묶음은 중괄호를 뗀다 — α_{S} → α_S, v^{t} → v^t (이 모듈의 평문 표기와 같게 — 한글 위첨자 W^{표준} 은 묶은 채로).
+ *  두 자리 이상 수는 묶은 채로 — Σ_{j=0}^{11} 을 ^11(위첨자 1 다음 1)로 읽지 않게 */
+export const unbrace = (s: string) => s.replace(/([_^])\{(?![0-9]{2,}\})([A-Za-z0-9α-ωΑ-Ω′'*]+)\}/g, "$1$2");
 
 /** 한글 글자 모양 중 아래·위첨자인 것 (header.xml 의 hh:charPr id) */
 function hwpScripts(header: string): { sub: Set<string>; sup: Set<string> } {

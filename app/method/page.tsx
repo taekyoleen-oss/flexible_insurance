@@ -11,6 +11,7 @@ import { docToHtml, docToMarkdown, renderMethodDoc, type DocBlock } from "@/lib/
 import { validateSpec, type Confidence, type Evidence, type MethodSpec, type ParseResult } from "@/lib/methoddoc/spec";
 import { applySpecToPlan, openSpecAsPlan, planFromSpec, readSpecJson, specFromPlanStorage } from "@/lib/methoddoc-bridge";
 import { evaluateProduct } from "@/lib/plan-state";
+import { SpecCalc } from "@/components/method/spec-calc";
 
 const TONE: Record<Confidence, string> = {
   high: "bg-sky/15 text-sky", medium: "bg-[#fef3c7] text-[#92400e]", low: "bg-[#fee2e2] text-[#991b1b]",
@@ -203,16 +204,20 @@ export default function MethodPage() {
 
       {json && (() => {
         const s = json.spec, tables = s.rates.filter((r) => r.table?.ages?.length || r.tables?.M || r.tables?.F).length;
+        const own = s.formulas.length > 0 || (s.survivors?.length ?? 0) > 0 || (s.combos?.length ?? 0) > 0;
         return (
+          <>
+          <SpecCalc key={json.name} spec={s} name={s.meta.productName || json.name.replace(/\.[^.]+$/, "")} />
           <Card title="MethodSpec JSON → 상품 만들기 (설계 전체)">
             <p className="text-sm text-navy/80">
               <b>{s.meta.productName || json.name}</b> · 계약정보 {s.contract.age !== undefined ? `${s.contract.age}세 ${s.contract.sex === "F" ? "여" : "남"}` : "기본값"} · 담보 {s.benefits.length}개 · 위험률 {s.rates.length}개(값 표 {tables}개)
               {s.units.length > 1 && <> · 계약 단위 {s.units.length}개</>}
             </p>
             <p className="mt-1 text-sm">
-              이 파일로 계산한 보험료 <b className="text-lg text-sky">{json.premium.toLocaleString("ko-KR")}원</b>
+              상품 만들기 엔진으로 계산한 보험료 <b className="text-lg text-sky">{json.premium.toLocaleString("ko-KR")}원</b>
               <span className="ml-1 text-xs text-navy/55">/ 월 (계약정보 기본값 기준 — 넣은 뒤 상품 만들기 M02 에서 바꿉니다)</span>
             </p>
+            {own && <p className="mt-1 rounded bg-[#fef3c7] px-2 py-1 text-xs text-[#92400e]">이 상품은 산출방법서에 덧씌운 식 · 유지자 · 위험률 합성이 있어 상품 만들기 엔진은 그 식을 모릅니다(보장을 바꿔 보는 용도로만). 보험료의 기준은 위 &quot;산출방법서 식 그대로 계산&quot;입니다.</p>}
             <p className="mt-1 text-xs text-navy/55">
               Life_ins_Doc_Convert_Studio 등 다른 앱이 낸 조건입니다. 검수 없이 기초율·사업비·위험률 표(시트 열)·담보를 통째로 옮겨 &quot;상품 만들기&quot; 설계를 바꿉니다. 계약정보(성별·가입나이·기간·가입금액)는 JSON 에 없으면 기본값으로 두고 상품 만들기 M02 에서 고칩니다.
               지금 설계가 필요하면 상품 만들기의 보관함에 먼저 저장하세요.
@@ -227,6 +232,7 @@ export default function MethodPage() {
               {json.done && <Link href="/builder" className="rounded bg-sky px-3 py-1.5 text-sm font-medium text-white hover:bg-sky/90">넣었습니다 — 상품 만들기 열기 →</Link>}
             </div>
           </Card>
+          </>
         );
       })()}
 

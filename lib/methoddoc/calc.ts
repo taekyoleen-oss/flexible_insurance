@@ -21,7 +21,7 @@
  *   기호     v 현가율 · i 적용이율 · n 보험기간 · m 납입기간 · k 납입주기 · x 가입나이 · ρ 저해지 비율
  *            α_S α_P β_S β_G β′ γ 사업비 · 위험률 기호(q · r · f · w …)는 담보별 식의 첫 줄에서 정한다
  */
-import { benefitModels, isMethodExpenses, survivorModels, waitLabel, withFormulas, type BenefitModel, type SurvivorModel } from "./formulas";
+import { benefitModels, isMethodExpenses, rateSymbols, survivorModels, waitLabel, withFormulas, type BenefitModel, type SurvivorModel } from "./formulas";
 import { savingsTerm } from "./savings";
 import { benefitAmount, coverYears, yearTerm, rateTable, unitOf, WHOLE_LIFE_AGE, type FormulaSpec, type MethodSpec, type RateRef, type Sex } from "./spec";
 
@@ -416,7 +416,7 @@ const KEYS_OF = (m: BenefitModel, also: SurvivorModel[] = []) => (f: FormulaSpec
 const symsOf = (m: BenefitModel, also: SurvivorModel[] = []) => [...m.survivor.syms, ...m.pay.syms, ...also.flatMap((s) => s.syms), ...(m.event ? [m.event] : []), ...(m.combo?.combo.syms ?? [])];
 /**
  * 보험금 식(고친 식)이 그 담보의 대상자수·[납입] 유지자가 아닌 다른 유지자 lx(k) 를 쓰면 그 유지자 — 여러 급부를 한 보험금으로 묶은 상품
- * (생활비암 — 일반암·주요암·갑상선암… 미발생자를 저마다 l^{(k)} 로 두고 한 PVB 로 더한다). 가리키지 않으면 빈 목록이라 다른 상품은 그대로다.
+ * (생활비암 — 보험금은 주요암 아닌 유지자 lx(2), 보험료 납입은 lx(1) 을 가져다 쓴다). 가리키지 않으면 빈 목록이라 다른 상품은 그대로다.
  */
 function alsoSurvivors(spec: MethodSpec, m: BenefitModel, formulas: FormulaSpec[]): SurvivorModel[] {
   const text = formulas.find((f) => f.key === `benefit:${m.b.id}`)?.text ?? "";
@@ -474,6 +474,19 @@ function prepare(spec: MethodSpec, m: BenefitModel, contract: CalcContract, form
   };
   for (const e of extraExpenses(spec)) scalar[e.symbol] ??= e.rate ?? e.times ?? 0;
   const text = formulas.filter(KEYS_OF(m, also)).map((f) => f.text).join("\n");
+  // 식이 기호로 부르는 위험률 — 유지자·급부에 없어도 싣는다(암발생후 사망률 qd0 … 처럼 보험금 식에서만 쓰는 것)
+  const eqs = parseCached(text).eqs, defined = new Set(eqs.flatMap((e) => e.targets.map((x) => x.name)));
+  const used = new Set(eqs.flatMap((e) => refsOf(e.expr).map((r) => r.name)));
+  const symOf = rateSymbols(spec);
+  for (const rate of spec.rates) {
+    const sym = symOf.get(rate.id);
+    if (!sym || known[sym] || defined.has(sym) || !used.has(sym)) continue;
+    label[sym] = rate.name;
+    const { values, ok } = rateSeries(rate, contract, n + 1);
+    known[sym] = values;
+    if (!ok) missing.push(rate.name);
+    syms.push({ sym, rate });
+  }
   return { n, pay, amount, sumAssured, known, scalar, label, missing, text, meth, low, syms };
 }
 

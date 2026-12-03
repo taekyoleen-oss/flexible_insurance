@@ -34,6 +34,8 @@ interface Ctx {
   m: number;
   /** 지금 세우는 줄의 t */
   t: number;
+  /** Σ 를 한 항씩 풀 때의 돌이 변수(j · r …) */
+  vars?: Record<string, number>;
 }
 
 const OPS: Record<string, string> = { "+": "+", "−": "-", "×": "*", "/": "/", "=": "=", "≤": "<=", "≥": ">=", "<": "<", ">": ">" };
@@ -52,7 +54,7 @@ function factors(node: Node): Node[] {
 
 /** 식(읽어 둔 것) → 엑셀 수식. 못 옮기면 null */
 export function toExcel(node: Node, c: Ctx): string | null {
-  const idx = (e: Node) => evalIndex(e, { t: c.t, u: c.t, n: c.n, m: c.m });
+  const idx = (e: Node) => evalIndex(e, { t: c.t, u: c.t, n: c.n, m: c.m, ...c.vars });
   switch (node.t) {
     case "num": return String(node.v);
     case "neg": { const a = toExcel(node.a, c); return a && `-${a}`; }
@@ -82,16 +84,21 @@ export function toExcel(node: Node, c: Ctx): string | null {
       const fs = factors(node.body);
       const ranges = fs.map((f) => {
         if (f.t !== "ref" || !f.idx || c.col[f.name] === undefined) return null;
-        const a = evalIndex(f.idx, { t: from, u: from, n: c.n, m: c.m });
-        const b = evalIndex(f.idx, { t: from + 1, u: from + 1, n: c.n, m: c.m });
+        const a = evalIndex(f.idx, { t: from, u: from, n: c.n, m: c.m, ...c.vars, [node.v]: from });
+        const b = evalIndex(f.idx, { t: from + 1, u: from + 1, n: c.n, m: c.m, ...c.vars, [node.v]: from + 1 });
         if (a !== from || b !== from + 1) return null;                       // u 가 그대로 자리인 것만
         return `${colLetter(c.col[f.name])}${DATA_ROW + from}:${colLetter(c.col[f.name])}${DATA_ROW + to}`;
       });
       if (ranges.every((r) => r !== null)) return ranges.length === 1 ? `SUM(${ranges[0]})` : `SUMPRODUCT(${ranges.join(",")})`;
-      return null;
+      // 짧은 Σ(월 12번 · 5년 확정 …)는 한 항씩 풀어 더한다
+      // ponytail: 32항까지만 — 긴 Σ 를 풀면 엑셀 수식 한 칸(8,192자)을 넘는다, 그때는 값으로 둔다
+      if (to - from >= 32) return null;
+      const terms = Array.from({ length: to - from + 1 }, (_, k) => toExcel(node.body, { ...c, vars: { ...c.vars, [node.v]: from + k } }));
+      return terms.some((x) => x === null) ? null : `(${terms.join("+")})`;
     }
     case "ref": {
       if (node.idx === undefined) {
+        if (c.vars && node.name in c.vars) return String(c.vars[node.name]);
         if (node.name === "t") return at(c, "t", c.t);
         if (c.sym[node.name]) return c.sym[node.name];
         if (c.col[node.name] !== undefined) return at(c, node.name, c.t);
@@ -131,7 +138,10 @@ function unitSheet(unit: string, sheets: CalcSheet[], at0: number, names: XName[
   const maxN = Math.max(...sheets.map((s) => s.n));
   // 적립형 — 예시마다 구역(공시이율 · 평균공시이율 · 최저보증이율), 결과 칸은 기간만(보험료 줄이 없다)
   const sav = !!sheets[0].savings;
-  const RESULT_ROWS = sav ? ALL_ROWS.filter((x) => SAVINGS_ROWS.includes(x.key)) : ALL_ROWS.filter((x) => x.key !== "P^{위험}");
+  // 표준 밖 한 값(생활비 현가 h 처럼 식이 새로 세운 것)은 표준 줄 뒤에 — 다른 식이 그 칸을 가리킨다
+  const std = new Set(ALL_ROWS.map((x) => x.key));
+  const extra = sav ? [] : [...new Map(sheets.flatMap((s) => s.scalars).filter((x) => !std.has(x.sym)).map((x) => [x.sym, { key: x.sym, label: `${x.sym} ${x.label === x.sym ? "" : x.label}`.trim(), fmt: 3 }])).values()];
+  const RESULT_ROWS = sav ? ALL_ROWS.filter((x) => SAVINGS_ROWS.includes(x.key)) : [...ALL_ROWS.filter((x) => x.key !== "P^{위험}"), ...extra];
 
   // ── 왼쪽: 공통 계약·기초율 (값). 엑셀에서 쓸 이름도 함께 등록한다
   put(0, 0, `계약 · 기초율 — ${unit}`);
