@@ -196,7 +196,7 @@ function unitSheet(unit: string, sheets: CalcSheet[], at0: number, names: XName[
     for (const c of series[bi]) { mine[c.sym] = next; put(HEAD_ROW - 1, next, `${c.sym} ${c.label}`); next++; }
     next++;                                                                   // 구역 사이 빈 열
     const sym: Record<string, string> = { v: "v_disc", i: "i_rate", k: "k_freq", x: "x_age", ρ: "rho", n: ref(bi, "n"), m: ref(bi, "m"), "α_P": ref(bi, "α_P") };
-    for (const it of s.inputs) if (it.name && !it.perBenefit && it.name !== "v_disc") sym[INPUT_NAME[it.name] ?? it.name] = it.name;
+    for (const it of s.inputs) if (it.name && !it.perBenefit && it.name !== "v_disc") sym[it.sym ?? INPUT_NAME[it.name] ?? it.name] = it.name;
     // 적립형의 공시이율은 예시마다 다르다 — 그 값을 그대로
     if (sav) sym["j^{공시}"] = String(s.inputs.find((it) => it.name === "j_pub")?.value ?? 0);
     for (const x of RESULT_ROWS) if (!sym[x.key] && !["S_mult", "S_amt", "prem"].includes(x.key)) sym[x.key] = ref(bi, x.key);

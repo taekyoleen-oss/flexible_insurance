@@ -21,9 +21,9 @@
  *   기호     v 현가율 · i 적용이율 · n 보험기간 · m 납입기간 · k 납입주기 · x 가입나이 · ρ 저해지 비율
  *            α_S α_P β_S β_G β′ γ 사업비 · 위험률 기호(q · r · f · w …)는 담보별 식의 첫 줄에서 정한다
  */
-import { benefitModels, isMethodExpenses, survivorModels, waitLabel, withFormulas, type BenefitModel } from "./formulas";
+import { benefitModels, isMethodExpenses, survivorModels, waitLabel, withFormulas, type BenefitModel, type SurvivorModel } from "./formulas";
 import { savingsTerm } from "./savings";
-import { benefitAmount, coverYears, rateTable, unitOf, WHOLE_LIFE_AGE, type FormulaSpec, type MethodSpec, type RateRef, type Sex } from "./spec";
+import { benefitAmount, coverYears, yearTerm, rateTable, unitOf, WHOLE_LIFE_AGE, type FormulaSpec, type MethodSpec, type RateRef, type Sex } from "./spec";
 
 // ── 식 읽기 ──────────────────────────────────────────────────────────────────
 export type Node =
@@ -409,11 +409,23 @@ const expenseOf = (spec: MethodSpec, symbol: string) => {
   return e?.rate ?? e?.times ?? 0;
 };
 
-/** 이 담보의 계산에 쓰는 식 — 그 담보의 유지자 lx · 그 계약 단위의 [납입] 유지자, 그 담보의 보험금, 담보마다 같은 현가·보험료·준비금·환급금 */
-const KEYS_OF = (m: BenefitModel) => (f: FormulaSpec) =>
-  !!f.key && ([`surv:${m.survivor.id}`, `surv:${m.pay.id}`, `benefit:${m.b.id}`].includes(f.key) || /^(pv|premium|reserve|surrender):/.test(f.key));
-/** 그 담보의 계산에 쓰는 위험률 기호 — 유지자 · [납입] 유지자 · 급부 위험률 */
-const symsOf = (m: BenefitModel) => [...m.survivor.syms, ...m.pay.syms, ...(m.event ? [m.event] : []), ...(m.combo?.combo.syms ?? [])];
+/** 이 담보의 계산에 쓰는 식 — 그 담보의 유지자 lx · 그 계약 단위의 [납입] 유지자(+ 보험금 식이 가리키는 다른 유지자), 그 담보의 보험금, 담보마다 같은 현가·보험료·준비금·환급금 */
+const KEYS_OF = (m: BenefitModel, also: SurvivorModel[] = []) => (f: FormulaSpec) =>
+  !!f.key && ([`surv:${m.survivor.id}`, `surv:${m.pay.id}`, `benefit:${m.b.id}`, ...also.map((s) => `surv:${s.id}`)].includes(f.key) || /^(pv|premium|reserve|surrender):/.test(f.key));
+/** 그 담보의 계산에 쓰는 위험률 기호 — 유지자 · [납입] 유지자 · 급부 위험률 (+ 보험금 식이 가리키는 다른 유지자의 것) */
+const symsOf = (m: BenefitModel, also: SurvivorModel[] = []) => [...m.survivor.syms, ...m.pay.syms, ...also.flatMap((s) => s.syms), ...(m.event ? [m.event] : []), ...(m.combo?.combo.syms ?? [])];
+/**
+ * 보험금 식(고친 식)이 그 담보의 대상자수·[납입] 유지자가 아닌 다른 유지자 lx(k) 를 쓰면 그 유지자 — 여러 급부를 한 보험금으로 묶은 상품
+ * (생활비암 — 일반암·주요암·갑상선암… 미발생자를 저마다 l^{(k)} 로 두고 한 PVB 로 더한다). 가리키지 않으면 빈 목록이라 다른 상품은 그대로다.
+ */
+function alsoSurvivors(spec: MethodSpec, m: BenefitModel, formulas: FormulaSpec[]): SurvivorModel[] {
+  const text = formulas.find((f) => f.key === `benefit:${m.b.id}`)?.text ?? "";
+  if (!text.includes("^{(")) return [];
+  return survivorModels(spec).filter((sv) => sv.id !== m.survivor.id && sv.id !== m.pay.id && new RegExp(`[lDN]\\^\\{\\(${sv.k}\\)\\}`).test(text));
+}
+/** 사업비 표의 기호 가운데 산출방법서형 여섯(α_S · α_P · β_S · β_G · β′ · γ)·α β γ 가 아닌 것 — 값 그대로 식에서 쓴다(α_G 연납 영업보험료 기준 신계약비 등) */
+const STD_EXPENSE = new Set(["α_S", "α_P", "β_S", "β_G", "β′", "β'", "γ", "α", "β"]);
+const extraExpenses = (spec: MethodSpec) => spec.expenses.filter((e) => e.symbol && !STD_EXPENSE.has(e.symbol) && /^[^\s]+$/.test(e.symbol));
 /** 유지자 계열 이름(l^{(k)} · D^{(k)} …)의 뜻 */
 function survivorLabel(name: string): string | undefined {
   const x = /^([lDNQR])\^\{\((\d+)\)\}$/.exec(name);
@@ -428,7 +440,7 @@ function survivorLabel(name: string): string | undefined {
  */
 function prepare(spec: MethodSpec, m: BenefitModel, contract: CalcContract, formulas: FormulaSpec[], basePrem = 0) {
   const b = m.b;
-  const n = Math.max(1, Math.min(contract.termYears ?? 999, coverYears(b.endAge, contract.age)));
+  const n = Math.max(1, Math.min(contract.termYears ?? yearTerm(spec, contract.payYears) ?? 999, coverYears(b.endAge, contract.age)));
   const pay = Math.min(contract.payYears, n);
   const sumAssured = contract.sumAssured ?? SUM_ASSURED_DEFAULT;
   // 보험료의 배수 보장 — 기준 보험료(적립형 기본보험료 · 보장성 정액 보장의 1회 보험료 합) × 배수
@@ -436,7 +448,9 @@ function prepare(spec: MethodSpec, m: BenefitModel, contract: CalcContract, form
   const known: Record<string, number[]> = {};
   const label: Record<string, string> = { ...SYM_LABEL };
   const missing: string[] = [];
-  for (const { sym, rate } of symsOf(m)) {
+  const also = alsoSurvivors(spec, m, formulas);
+  const syms = symsOf(m, also);
+  for (const { sym, rate } of syms) {
     label[sym] = rate.name;
     if (known[sym]) continue;
     const { values, ok } = rateSeries(rate, contract, n + 1);
@@ -456,8 +470,9 @@ function prepare(spec: MethodSpec, m: BenefitModel, contract: CalcContract, form
       "β_S": expenseOf(spec, "β_S"), "β_G": expenseOf(spec, "β_G"), "β′": expenseOf(spec, "β′"), γ: expenseOf(spec, "γ"),
     } : { α: expenseOf(spec, "α"), β: expenseOf(spec, "β"), γ: expenseOf(spec, "γ"), "β′": 0 }),
   };
-  const text = formulas.filter(KEYS_OF(m)).map((f) => f.text).join("\n");
-  return { n, pay, amount, sumAssured, known, scalar, label, missing, text, meth, low };
+  for (const e of extraExpenses(spec)) scalar[e.symbol] ??= e.rate ?? e.times ?? 0;
+  const text = formulas.filter(KEYS_OF(m, also)).map((f) => f.text).join("\n");
+  return { n, pay, amount, sumAssured, known, scalar, label, missing, text, meth, low, syms };
 }
 
 /**
@@ -579,7 +594,7 @@ export function survivorTables(spec: MethodSpec, contract: CalcContract = CALC_D
   return survivorModels(spec).map((sv) => {
     const users = sv.benefitIdx.map((i) => spec.benefits[i]);
     // 적립형은 보험기간(고른 기간)까지
-    const n = spec.savings ? savingsTerm(spec, contract.payYears) : Math.max(1, ...(users.length ? users : [{ endAge: WHOLE_LIFE_AGE }]).map((b) => coverYears(b.endAge, contract.age)));
+    const n = spec.savings ? savingsTerm(spec, contract.payYears) : Math.max(1, ...(users.length ? users : [{ endAge: WHOLE_LIFE_AGE }]).map((b) => Math.min(yearTerm(spec, contract.payYears) ?? 999, coverYears(b.endAge, contract.age))));
     const ages = Array.from({ length: n + 1 }, (_, t) => contract.age + t);
     const out = { id: sv.id, k: sv.k, label: sv.label, ages, l: [] as number[], D: [] as number[], N: [] as number[] };
     const f = formulas.find((x) => x.key === `surv:${sv.id}`);
@@ -659,6 +674,8 @@ export interface CalcInput {
   formula?: string;
   /** 담보마다 다른 값(보장기간·배수·면책) — 계약 단위 한 장에 여러 담보가 들어갈 때 담보 칸에 둔다 */
   perBenefit?: boolean;
+  /** 식에서 쓰는 기호(사업비 표의 다른 기호 α_G 등) — 엑셀·파이썬이 이 기호를 이 값으로 둔다 */
+  sym?: string;
 }
 export interface CalcSheet {
   id: string; name: string; unit: string; group: string;
@@ -718,10 +735,11 @@ export function calcSheets(spec: MethodSpec, contract: CalcContract = CALC_DEFAU
   const sheets: CalcSheet[] = [];
   for (const bm of premiumFirst(benefitModels(spec))) {
     const b = bm.b, prem = b.base === "premium";
-    const { n, pay, amount, sumAssured, known, scalar, label, missing, text, meth } = prepare(spec, bm, contract, formulas, unitPrem.get(unitOf(b)) ?? 0);
+    const { n, pay, amount, sumAssured, known, scalar, label, missing, text, meth, syms } = prepare(spec, bm, contract, formulas, unitPrem.get(unitOf(b)) ?? 0);
     for (const name of missing) if (!out.missingRates.includes(name)) out.missingRates.push(name);
     // 지급자수 d 는 문서의 C 식에서 v^{t+½} 를 뺀 부분이다 — 표에서만 따로 보여 준다
-    const { eqs } = parseCached(`${text}\n${bm.payout}`);
+    // 급부 위험률이 없는 보장(보험금 식을 따로 적은 것 — g 는 자리표시)은 d 를 싣지 않는다
+    const { eqs } = parseCached(/\bg_\{/.test(bm.payout) ? text : `${text}\n${bm.payout}`);
     const sheet: CalcSheet = {
       id: b.id, name: b.name, unit: unitOf(b), group: `lx(${bm.survivor.k}) ${bm.survivor.label}`, n, m: pay,
       ages: Array.from({ length: n + 1 }, (_, t) => contract.age + t),
@@ -730,7 +748,7 @@ export function calcSheets(spec: MethodSpec, contract: CalcContract = CALC_DEFAU
         { label: "가입나이 x", name: "x_age", value: contract.age, digits: 0, note: "세" },
         { label: "성별", value: contract.sex === "F" ? "여" : "남" },
         { label: "보험가입금액", name: "sum_assured", value: sumAssured, digits: 0, note: "원" },
-        { label: "보장기간 n", name: "n_term", value: n, digits: 0, note: (b.endAge ?? WHOLE_LIFE_AGE) >= WHOLE_LIFE_AGE ? `년 — 종신: ${b.endAge ?? WHOLE_LIFE_AGE}세 + 1 − 가입나이 (표 끝 나이의 해까지)` : `년 — ${b.endAge}세 만기 − 가입나이 (${b.endAge! - 1}세까지)`, perBenefit: true },
+        { label: "보장기간 n", name: "n_term", value: n, digits: 0, note: n === yearTerm(spec, contract.payYears) ? `년 — 가입 조건의 ${n}년만기 (전기납)` : (b.endAge ?? WHOLE_LIFE_AGE) >= WHOLE_LIFE_AGE ? `년 — 종신: ${b.endAge ?? WHOLE_LIFE_AGE}세 + 1 − 가입나이 (표 끝 나이의 해까지)` : `년 — ${b.endAge}세 만기 − 가입나이 (${b.endAge! - 1}세까지)`, perBenefit: true },
         { label: "납입기간 m", name: "m_pay", value: pay, digits: 0, note: "년 — min(납입기간, n)", perBenefit: true },
         { label: "납입주기 k", name: "k_freq", value: contract.freq, digits: 0, note: "연 납입횟수" },
         { label: "적용이율 i", name: "i_rate", value: scalar.i, digits: 6 },
@@ -744,13 +762,14 @@ export function calcSheets(spec: MethodSpec, contract: CalcContract = CALC_DEFAU
             .map(([sym, name]) => ({ label: sym === "α_P" ? "α_P (적용값)" : sym, name, value: scalar[sym] ?? 0, digits: 8,
               ...(sym === "α_P" ? { perBenefit: true, ...(n < 20 ? { note: `보장기간이 20년보다 짧아 × ${n}/20` } : {}) } : {}) }))
           : ([["α", "alpha"], ["β", "beta"], ["γ", "gamma"]] as const).map(([sym, name]) => ({ label: sym, name, value: scalar[sym] ?? 0, digits: 8 }))),
+        ...extraExpenses(spec).map((e, j) => ({ label: e.symbol, name: `expense${j + 1}`, sym: e.symbol, value: scalar[e.symbol] ?? 0, digits: 8, note: e.basis })),
       ],
       cols: [], scalars: [], amount, multiple: b.multiple, ...(prem ? { base: "premium" as const } : {}), per100k: 0, premium: 0, warnings: [],
     };
     try {
       const mo = buildModel(spec, eqs, known, scalar, n, meth);
-      const rateSyms = [...new Set(symsOf(bm).map((x) => x.sym))];
-      const sourceOf = (sym: string) => symsOf(bm).find((x) => x.sym === sym)?.rate;
+      const rateSyms = [...new Set(syms.map((x) => x.sym))];
+      const sourceOf = (sym: string) => syms.find((x) => x.sym === sym)?.rate;
       fillSheet(sheet, mo, [...rateSyms, ...(known.w ? ["w"] : [])].map((sym) => ({ sym, label: label[sym] ?? sym, values: known[sym] ?? [],
         formula: sym === "w" ? "조건 1.3. 적용해지율 — 납입기간 중" : `위험률 표에서 온 값${sourceOf(sym)?.source ? ` — ${sourceOf(sym)!.source}` : ""}` })), label, n, contract.age, COL_ORDER);
       const p = premiumOf(mo, amount);

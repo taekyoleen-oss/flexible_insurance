@@ -255,6 +255,14 @@ export const coverYears = (endAge: number | undefined, age: number) => {
   const end = endAge ?? WHOLE_LIFE_AGE;
   return Math.max(1, end >= WHOLE_LIFE_AGE ? end + 1 - age : end - age);
 };
+/** 가입 조건 보험기간이 "N년만기" 인 상품(갱신형 정기 등)의 기간 후보(년) */
+export const yearTerms = (spec: MethodSpec): number[] =>
+  [...new Set((spec.product?.terms ?? []).flatMap((r) => [...(r.term ?? "").matchAll(/(\d+)\s*년\s*만기/g)].map((m) => Number(m[1]))))].sort((a, b) => a - b);
+/** 계산할 보험기간(년) — 고른 납입기간이 후보에 있으면 그것(전기납), 아니면 가운데 후보. "N년만기" 가 없으면 undefined(만기 나이로) */
+export const yearTerm = (spec: MethodSpec, payYears: number): number | undefined => {
+  const ts = yearTerms(spec);
+  return !ts.length ? undefined : ts.includes(payYears) ? payYears : ts[Math.floor((ts.length - 1) / 2)];
+};
 export const endAgeLabel = (endAge?: number) => (endAge === undefined ? "—" : endAge >= WHOLE_LIFE_AGE ? `종신 (${endAge}세)` : `${endAge}세 만기`);
 /**
  * 계산하는 앱(자유설계보험)의 "보장 종료 연령"(그 나이까지 포함) ↔ 이 모듈의 만기 나이. 종신은 같은 수다.

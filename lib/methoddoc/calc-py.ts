@@ -313,6 +313,7 @@ export function calcPython(spec: MethodSpec, contract: CalcContract, calc: CalcS
     `rho = ${spec.basis.lowRatio ?? 0}   # 저해지·무해지 — 납입기간 중 해지환급금 비율 (표준형 0)`,
     `# 사업비 (산출방법서형)`,
     ...(first?.inputs ?? []).filter((x) => x.name && /^(alphaS|betaS|betaG|betaPrime|gamma|alpha|beta)$/.test(x.name)).map((x) => `${pyName({ alphaS: "α_S", betaS: "β_S", betaG: "β_G", betaPrime: "β′", gamma: "γ", alpha: "α", beta: "β" }[x.name!] ?? x.name!)} = ${x.value}   # ${x.label}`),
+    ...(first?.inputs ?? []).filter((x) => x.sym).map((x) => `${pyName(x.sym!)} = ${x.value}   # ${x.label} — ${x.note ?? ""}`),
     `results = []      # 보장마다의 결과를 모은다`,
     `compare = {}      # 앱 · 엑셀과 맞대어 볼 값`,
     `print(f"계약: {sex} {x}세 · 가입금액 {sum_assured:,.0f}원 · k={k} · i={i}")`,

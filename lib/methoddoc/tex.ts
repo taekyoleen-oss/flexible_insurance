@@ -139,8 +139,11 @@ const MATH_BACK: [RegExp, string][] = [
 /** LaTeX 수식 → 평문 표기 (조건 파서가 읽을 수 있게) */
 export function unTexMath(s: string): string {
   let t = s;
-  for (let k = 0; k < 3; k++) t = t.replace(/\{\\text\{([^{}]*)\}\}/g, "$1").replace(/\\text\{([^{}]*)\}/g, "$1");
-  for (const [re, to] of MATH_BACK) t = t.replace(re, to);
+  // 첨자 속 한글 ^{\text{공제}} 는 묶은 채로(W^{표준}) — 한 토막 영문 첨자 _{base} 는 아래에서 뗀다(Word 되읽기 unbrace 와 같게)
+  for (let k = 0; k < 3; k++) t = t.replace(/\{\\text\{([^{}]*)\}\}/g, "{$1}").replace(/\\text\{([^{}]*)\}/g, "$1");
+  // 그리스 글자 명령 뒤 빈칸은 이름에 붙은 것만 먹는다 — "\gamma - \alpha" 가 "γ− α" 가 되지 않게
+  for (const [re, to] of MATH_BACK) t = t.replace(new RegExp(re.source.replace(/\\s\?$/, "(?:\\s(?![-−+=]))?"), re.flags), to);
+  t = t.replace(/([_^])\{([A-Za-z0-9α-ωΑ-Ω′'*]+)\}/g, "$1$2");
   // 첨자 안의 - 는 늘 빼기다 — Σ_{u=t}^{n-1} · v^{m-t-½} (낱말 속 하이픈을 지키는 아래 규칙은 글자 뒤 - 를 그대로 두므로)
   t = t.replace(/([_^])\{([^{}]*)\}/g, (_, c: string, inner: string) => `${c}{${inner.replace(/-/g, "−")}}`);
   return t.replace(/'/g, "′").replace(/(?<![A-Za-z])-(?!-)/g, "−").replace(/&/g, "").replace(/\\([%#$&_{}])/g, "$1").replace(/\s+/g, " ").trim();
