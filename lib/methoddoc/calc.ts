@@ -440,8 +440,10 @@ function survivorLabel(name: string): string | undefined {
  */
 function prepare(spec: MethodSpec, m: BenefitModel, contract: CalcContract, formulas: FormulaSpec[], basePrem = 0) {
   const b = m.b;
-  const n = Math.max(1, Math.min(contract.termYears ?? yearTerm(spec, contract.payYears) ?? 999, coverYears(b.endAge, contract.age)));
-  const pay = Math.min(contract.payYears, n);
+  const yt = contract.termYears === undefined ? yearTerm(spec, contract.payYears) : undefined;
+  const n = Math.max(1, Math.min(contract.termYears ?? yt ?? 999, coverYears(b.endAge, contract.age)));
+  // N년만기 상품에서 고른 납입기간이 후보에 없어 가운데 후보를 잡았으면 전기납이다 — 5년납을 고른 채 이 상품을 열어도 15년 만기 · 15년납
+  const pay = yt !== undefined && yt !== contract.payYears ? n : Math.min(contract.payYears, n);
   const sumAssured = contract.sumAssured ?? SUM_ASSURED_DEFAULT;
   // 보험료의 배수 보장 — 기준 보험료(적립형 기본보험료 · 보장성 정액 보장의 1회 보험료 합) × 배수
   const amount = benefitAmount(b, sumAssured, basePrem);

@@ -144,6 +144,9 @@ export function unTexMath(s: string): string {
   // 그리스 글자 명령 뒤 빈칸은 이름에 붙은 것만 먹는다 — "\gamma - \alpha" 가 "γ− α" 가 되지 않게
   for (const [re, to] of MATH_BACK) t = t.replace(new RegExp(re.source.replace(/\\s\?$/, "(?:\\s(?![-−+=]))?"), re.flags), to);
   t = t.replace(/([_^])\{([A-Za-z0-9α-ωΑ-Ω′'*]+)\}/g, "$1$2");
+  // 아래첨자 숫자가 이름의 한 부분인 것은 되돌린다 — round₆(자리수) · G₁(1원당 6자리). 그대로 두면 calc 가 round_6 · G_1 을 자리 첨자로 읽는다
+  // ponytail: 문법이 정한 두 이름만 — 사용자가 만든 이름(P₁)까지 지키려면 toTex 가 ₁ 과 _{1} 을 다르게 적어야 한다
+  t = t.replace(/\b(round|G)_([0-9])(?![0-9A-Za-z가-힣])/g, (_, a: string, d: string) => a + String.fromCharCode(0x2080 + Number(d)));
   // 첨자 안의 - 는 늘 빼기다 — Σ_{u=t}^{n-1} · v^{m-t-½} (낱말 속 하이픈을 지키는 아래 규칙은 글자 뒤 - 를 그대로 두므로)
   t = t.replace(/([_^])\{([^{}]*)\}/g, (_, c: string, inner: string) => `${c}{${inner.replace(/-/g, "−")}}`);
   return t.replace(/'/g, "′").replace(/(?<![A-Za-z])-(?!-)/g, "−").replace(/&/g, "").replace(/\\([%#$&_{}])/g, "$1").replace(/\s+/g, " ").trim();
