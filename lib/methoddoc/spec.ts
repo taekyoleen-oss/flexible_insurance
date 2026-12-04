@@ -100,6 +100,23 @@ export interface BenefitSpec {
   unit?: string;
   /** 이 담보가 쓰는 생존자(lx) — survivors[].id. 있으면 탈퇴 위험률(exitRateIds)은 그 생존자의 것으로 맞춘다 */
   survivorId?: string;
+  /**
+   * 발생후 보장(사용자 요청 2026-12-04) — 발생 때 한 번에 주지 않고, 발생 뒤 살아 있으면 매월(생존보장) · 사망하면(사망보장) 준다.
+   * 있으면 보장금액 1원의 발생 시점 현가 a 를 급부 발생자 C 에 곱한다(formulas.ts afterLines)
+   */
+  after?: AfterSpec;
+  /** 만기까지 대상자수 유지자로 남으면 보장금액 × 이 배수를 준다(만기 건강관리자금 0.3 등) — 누계 M 에 maturity·D_{x+n} */
+  maturity?: number;
+}
+
+/** 발생후 보장 — 보장금액 1원당 */
+export interface AfterSpec {
+  /** 생존보장 — 매월 보장금액 × ratio 를 확정 fixed 년(생사와 상관없이) + 그 뒤 years 년(살아 있을 때만) */
+  live?: { ratio: number; fixed: number; years: number };
+  /** 사망보장 — 발생 뒤 사망하면 보장금액 × multiple. years 가 없으면 보험기간 끝까지, 있으면 발생 뒤 그 햇수 동안 */
+  death?: { multiple: number; years?: number };
+  /** 발생후 사망률 — 경과 0 · 1 · … 년(진단 나이별 열). 마지막 열은 그 뒤 종국 — 진단 나이부터 한 해씩 나이를 따라 읽는다 */
+  rateIds: string[];
 }
 
 /** 보장 표의 칸 — 면책(지급 0) 기간 · 삭감 기간(계약일부터) · 삭감 시 지급률. 옛 모양(waitDays + waitPayRatio > 0)은 삭감으로 읽는다 */

@@ -1,4 +1,4 @@
-import { amountLabel, benefitModels, comboModels, daysLabel, pvbLines, survivorModels, type BenefitModel } from "./formulas";
+import { amountLabel, benefitModels, comboModels, daysLabel, pvbLines, rateSymbols, survivorModels, type BenefitModel } from "./formulas";
 import { guaranteeLabels, SAVE_AV, SAVE_PAYOUT, SAVE_PREMIUM } from "./savings";
 import { coverTerms, endAgeLabel, hasContract, hasProduct, RATE_ROLE_LABEL, unitNames, unitOf, type ExpenseItem, type MethodSpec, type ProductInfo, type RateRef, type Sex } from "./spec";
 
@@ -422,16 +422,34 @@ export function renderMethodDoc(spec: MethodSpec, opt: RenderOptions = {}): DocS
     // 보장금액 기준 — 보험료의 배수 보장이 있을 때만 열을 둔다(정액은 가입금액)
     const baseCol = bens.some((m) => m.b.base === "premium");
     const pct = (r?: number) => (r === undefined ? "—" : `${Math.round(r * 100)}%`);
+    // 만기 지급 배수(건강관리자금 등) — 그런 보장이 있을 때만 열을 둔다
+    const matCol = bens.some((m) => m.b.maturity);
     const rows: [(string | number)[], string][] = bens.map((m) => {
       const b = m.b, c = coverTerms(b), i = m.idx;
       return [[
         b.name, ...(unitCol ? [b.unit ?? "주계약"] : []), ...(endCol ? [endAgeLabel(b.endAge)] : []),
         ...(baseCol ? [b.base === "premium" ? (sv ? "기본보험료" : "보험료") : "가입금액"] : []),
         b.multiple !== undefined ? b.multiple : amountLabel(b), daysLabel(c.wait), c.reduce ? daysLabel(c.reduce) : "—", c.reduce ? pct(c.ratio) : "—",
-      ], ["name", "multiple", "base", "amount", "endAge", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio"].map((k) => `benefits[${i}].${k}`).concat("formula:cover").join("|")];
+        ...(matCol ? [b.maturity ?? "—"] : []),
+      ], ["name", "multiple", "base", "amount", "endAge", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "maturity", "after"].map((k) => `benefits[${i}].${k}`).concat("formula:cover").join("|")];
+    });
+    // 발생후 보장 — 발생 때 한 번에 주지 않고 발생 뒤 살아 있으면 매월(생존보장: 확정기간 + 생존기간) · 사망하면(사망보장: 보험기간 또는 발생 뒤 N년) 준다
+    const afters = bens.filter((m) => m.b.after && (m.b.after.live || m.b.after.death));
+    const syms = rateSymbols(spec);
+    const afterRows: [(string | number)[], string][] = afters.map((m) => {
+      const { live, death, rateIds } = m.b.after!;
+      return [[
+        m.b.name, live ? `${Math.round(live.ratio * 1e6) / 1e4}%` : "—", live ? `${live.fixed}년` : "—", live ? `${live.years}년` : "—",
+        death ? death.multiple : "—", death ? (death.years === undefined ? "보험기간" : `발생 뒤 ${death.years}년`) : "—",
+        rateIds.map((id) => syms.get(id) ?? id).join(" · ") || "—",
+      ], `benefits[${m.idx}].after|formula:cover`];
     });
     return [
-      table(["구분", ...(unitCol ? ["계약 단위"] : []), ...(endCol ? ["보험기간"] : []), ...(baseCol ? ["보장금액 기준"] : []), "보장금액 배수", "면책", "삭감기간", "삭감 시 지급률"], rows),
+      table(["구분", ...(unitCol ? ["계약 단위"] : []), ...(endCol ? ["보험기간"] : []), ...(baseCol ? ["보장금액 기준"] : []), "보장금액 배수", "면책", "삭감기간", "삭감 시 지급률", ...(matCol ? ["만기 지급 배수"] : [])], rows),
+      ...(afters.length ? [
+        { t: "p" as const, text: "발생후 보장 — 발생 뒤 살아 있으면 매월(생존보장: 확정기간은 생사와 상관없이, 생존기간은 살아 있을 때만) · 사망하면(사망보장) 준다", path: afterRows.map((r) => r[1]).join("|") },
+        table(["구분", "생존보장 지급률(매월)", "확정기간", "생존기간", "사망보장 배수", "사망보장 기간", "발생후 사망률"], afterRows),
+      ] : []),
       // 보험금의 현가 — 위 표의 배수·면책·삭감으로 M 의 차를 적는다(PVB = 1·M_x · 0.5·( M_{x+0.25} − M_{x+n} ) …).
       // 식 제목을 달지 않는다(문서를 되읽을 때 사람이 고친 식으로 들이지 않게 — 계산은 보험금 식의 S_t 로 한다)
       { t: "formula", path: [...new Set(rows.flatMap((r) => r[1].split("|")))].join("|"), text: pvbLines(spec, bens).join("\n") },

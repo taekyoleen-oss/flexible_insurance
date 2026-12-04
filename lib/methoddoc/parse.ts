@@ -495,6 +495,8 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
     for (const [k, label] of [["면책", "면책"], ["삭감기간", "삭감기간"]]) if (!blank(get(k)) && days(get(k)) === undefined) unread("waitDays", label, get(k));
     if (!blank(get("삭감시")) && !ratio) unread("waitDays", "삭감 시 지급률", get("삭감시"));
     Object.assign(bs, Object.fromEntries(Object.entries(coverFields({ wait: days(get("면책")), reduce: days(get("삭감기간")), ratio: ratio ? Number(ratio[1]) / 100 : undefined })).filter(([, v]) => v !== undefined)));
+    const mat = get("만기");
+    if (!blank(mat)) { const v = Number(mat.replace(/배$/, "")); if (Number.isFinite(v)) { if (v) bs.maturity = v; } else unread("maturity", "만기 지급 배수", mat); }
     // 급부 위험률 — 유지자의 탈퇴 사유에서 정해지는 것과 다를 때만 따로 적는다(일당형 · 암수술 등)
     if (pickCombo) bs.rateId = pickCombo;
     if (rate && !combined && !ill) {
@@ -505,6 +507,25 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
     spec.benefits.push(bs);
     units.add(unit || "주계약");
     evidence.push({ path: `benefits[${spec.benefits.length - 1}]`, label: "보험금", value: name, raw: [...(row ? [row.join(" | ")] : []), ...(t ? t.map((r) => r.join(" ")) : [])].join(" | ").slice(0, 160), source: "보험금·보장 표", confidence: "high" });
+  }
+  // 발생후 보장 표 — 보장 이름으로 잇는다. 발생후 사망률은 기호(M04 표의 기호)로, 못 찾으면 위험률 이름으로
+  const none = (s: string) => /^(—|-|없음)?$/.test(s);
+  const yrs = (s: string) => { const m = /(\d+)\s*년/.exec(s); return m ? Number(m[1]) : undefined; };
+  for (const t of doc.tables.filter((x) => key(x.head[0] ?? "") === "구분" && x.head.some((h) => key(h).startsWith("생존보장")))) {
+    const h = t.head.map(key);
+    for (const r of t.rows) {
+      const at = (k: string) => { const c = h.findIndex((x) => x.startsWith(k)); return c >= 0 ? (r[c] ?? "").trim() : ""; };
+      const name = (r[0] ?? "").trim(), b = spec.benefits.find((x) => x.name === name && !x.after);
+      if (!b) { if (name) warnings.push(`발생후 보장 표의 "${name}" 에 맞는 보장이 없습니다 — 보장 표의 구분과 같은 이름으로 적으세요`); continue; }
+      const qs = at("발생후").split(/\s*·\s*/).filter((x) => !none(x));
+      const ids = qs.map((x) => rateOfSym({ letter: x.replace(/[{}\s]/g, "").replace(/\^.*$/, ""), n: /\^\{?\((\d+)\)/.exec(x)?.[1] }) ?? spec.rates.find((q) => q.name === x)?.id);
+      const lost = qs.filter((_, k) => !ids[k]);
+      if (lost.length) warnings.push(`보장 "${name}" 의 발생후 사망률 ${lost.join(" · ")} 에 맞는 위험률이 가.(2) 예정위험률 표에 없습니다`);
+      b.after = { rateIds: ids.filter((x): x is string => !!x) };
+      const ratio = at("생존보장"), mult = at("사망보장배수"), per = at("사망보장기간");
+      if (!none(ratio)) b.after.live = { ratio: parseRate(ratio) ?? 0, fixed: yrs(at("확정기간")) ?? 0, years: yrs(at("생존기간")) ?? 0 };
+      if (!none(mult)) { const y = /보험기간/.test(per) ? undefined : yrs(per); b.after.death = { multiple: Number(mult.replace(/배$/, "")) || 0, ...(y !== undefined ? { years: y } : {}) }; }
+    }
   }
   // 보험기간을 적지 않은 보장은 가입 조건의 그 계약 단위 보험기간(하나일 때)
   for (const b of spec.benefits) if (b.endAge === undefined) {

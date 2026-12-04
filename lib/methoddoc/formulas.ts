@@ -411,6 +411,74 @@ export const waitLabel = (b: BenefitSpec) => {
   return `${days} ${ratio ? `${Math.round(ratio * 100)}% 삭감` : "면책"}`;
 };
 
+/** 발생후 보장 표기 — 생존보장 "매월 10% · 확정 5년 + 생존 5년" · 사망보장 "1배 · 보험기간" */
+export const afterLiveLabel = (b: BenefitSpec) => {
+  const l = b.after?.live;
+  return l ? `매월 ${Math.round(l.ratio * 1e6) / 1e4}% · 확정 ${l.fixed}년 + 생존 ${l.years}년` : "";
+};
+export const afterDeathLabel = (b: BenefitSpec) => {
+  const d = b.after?.death;
+  return d ? `${d.multiple}배 · ${d.years === undefined ? "보험기간" : `발생 뒤 ${d.years}년`}` : "";
+};
+
+/**
+ * 발생후 보장 → 보장금액 1원의 발생 시점 현가 a 의 식(설명 줄 · 식 줄이 번갈아). 진단 나이 x+t 의 발생후 사망률을 쓴다 —
+ * 경과 s 년은 그 열(qd{s}_{x+t}), 마지막 열 U 뒤는 종국이라 진단 나이부터 나이를 따라 읽는다(qd{U}_{x+t+s−U}).
+ * 생존보장: h = 월초 지급 1년분의 단리 현가, 확정 F 년은 Σ v^r, 그 뒤 L 년은 경과 r 년까지 살아 있을 비율 p_r 을 곱한다.
+ * 사망보장: A{r} = 경과 r 년에 살아 있는 사람의 사망보험금 1원 현가 — 마지막 열은 종국 기수(l · D · C · M^{(종국)})로, 그 앞은 거슬러.
+ */
+export function afterLines(b: BenefitSpec, symOf: Map<string, string>): string[] {
+  const af = b.after;
+  if (!af || (!af.live && !af.death)) return [];
+  const qs = af.rateIds.map((id) => symOf.get(id) ?? id), U = qs.length - 1;
+  // ponytail: 종국 열을 x+n 너머로 읽을 일(생존기간이 길거나 사망보장 "발생 뒤 N년"이 보험기간을 넘을 때)은 x+n 에서 멈춘다 — 위험률 계열이 x+n 까지라서. 넘는 몫이 크면 계열을 늘린다
+  const qd = (s: number) => (s <= U ? at(qs[s]) : `${qs[U]}_{x+min(t+${s - U},n)}`);
+  const pow = (k: number) => (k >= 10 ? `{${k}}` : String(k));
+  const lines: string[] = [], terms: string[] = [];
+  if (af.live) {
+    const { ratio, years: L } = af.live;
+    // 발생후 사망률이 없으면 생존기간도 확정과 같다
+    const F = U < 0 ? af.live.fixed + L : af.live.fixed, last = U < 0 ? F - 1 : F + L - 1;
+    lines.push("월초 지급 1년분의 현가 — 매월 초 지급, 한 해 안은 단리", "h = Σ_{j=0}^{11} 1/( 1 + j/12·i )");
+    const head = Math.max(F, 1);                                   // 생존 비율 p 는 이 해부터(경과 0 년은 늘 살아 있다)
+    const fixed = F >= 2 ? `Σ_{r=0}^${pow(F - 1)} v^r` : F === 1 || last >= 0 ? "1" : "";
+    const surv: string[] = [];
+    if (last >= head) {
+      lines.push(`경과 r 년까지 살아 있을 비율 — 경과 ${head}년 ~ ${last}년`);
+      for (let k = head; k <= last; k++) {
+        lines.push(`p${k}_{x+t} = ${k === head ? Array.from({ length: head }, (_, s) => `( 1 − ${qd(s)} )`).join("·") : `p${k - 1}_{x+t}·( 1 − ${qd(k - 1)} )`}`);
+        surv.push(`p${k}_{x+t}·v^${pow(k)}`);
+      }
+    }
+    const parts = [fixed, ...surv].filter(Boolean);
+    if (parts.length) terms.push(`${ratio}·h·( ${parts.join(" + ")} )`);
+  }
+  if (af.death && U >= 0) {
+    const { multiple, years: N } = af.death;
+    const policy = N === undefined;
+    lines.push(`발생 뒤 사망보험금 1원의 경과 r 년 시점 현가 — ${policy ? "보험기간 끝까지" : `발생 뒤 ${N}년까지`}`);
+    const step = (r: number) => `${qd(r)}·v^{½} + ( 1 − ${qd(r)} )·v·A${r + 1}_{x+t}`;
+    let top: number;
+    if (!policy && N! <= U + 1) {
+      top = N! - 1;
+      lines.push(`A${top}_{x+t} = ${qd(top)}·v^{½}`);
+    } else {
+      top = U;
+      const end = policy ? `n−${U + 1}` : `min(t+${N! - U - 1},n)`;
+      lines.push(`경과 ${U}년부터는 종국 — ${qs[U]} 를 나이를 따라 읽는다`,
+        "l^{(종국)}_x = 1", `l^{(종국)}_{x+t+1} = l^{(종국)}_{x+t}·( 1 − ${at(qs[U])} )`,
+        "D^{(종국)}_{x+t} = l^{(종국)}_{x+t}·v^t", `C^{(종국)}_{x+t} = l^{(종국)}_{x+t}·${at(qs[U])}·v^{t+½}`,
+        `M^{(종국)}_{x+t} = Σ_{u=t}^{${end}} C^{(종국)}_{x+u}`, `A${U}_{x+t} = M^{(종국)}_{x+t}/D^{(종국)}_{x+t}`);
+    }
+    if (top > 0) lines.push(`경과 ${top - 1}년부터 0년까지 거슬러 — 그 해 사망하면 연도 가운데 1, 살면 다음 경과의 현가`);
+    for (let r = top - 1; r >= 0; r--) lines.push(`A${r}_{x+t} = ${policy && r ? `if( t + ${r} < n, ${step(r)}, 0 )` : step(r)}`);
+    terms.push(`${multiple === 1 ? "" : `${multiple}·`}A0_{x+t}`);
+  }
+  if (!terms.length) return [];
+  return [...lines, `발생 시점 보장금액 1원의 현가 — ${[afterLiveLabel(b) && `생존보장 ${afterLiveLabel(b)}`, afterDeathLabel(b) && U >= 0 && `사망보장 ${afterDeathLabel(b)}`].filter(Boolean).join(" · ")}`,
+    `a_{x+t} = ${terms.join(" + ")}`];
+}
+
 export function benefitModels(spec: MethodSpec): BenefitModel[] {
   const combos = comboModels(spec);
   const survs = survivorModels(spec, combos);
@@ -451,8 +519,13 @@ export function benefitModels(spec: MethodSpec): BenefitModel[] {
     const survival = b.role === "other" && !!b.points?.length;
     const parts = [survival ? "0" : steps ?? "1", ...(wf && !survival ? [wf] : [])];
     lines.push(wf ? `보장금액의 배수 — ${waitLabel(b)}${b.reduceDays ? "" : `이라 그 동안은 ${b.waitPayRatio ? `${Math.round(b.waitPayRatio * 100)}% 만` : "지급하지 않는다"}`}` : "보장금액의 배수", `S_t = ${parts.join(" × ")}`);
-    lines.push(b.role === "death" && !rate ? "급부 발생자 — 탈퇴자 전부가 급부 대상이다" : "급부 발생자", `C_{x+t} = l${sup}_{x+t}·${ev}${half}·v^{t+½}`);
-    lines.push("보험금 현가의 누계", "M_{x+t} = Σ_{u=t}^{n−1} S_u·C_{x+u}");
+    // 발생후 보장 — 발생 시점 현가 a 를 급부 발생자에 곱한다
+    const after = afterLines(b, symOf);
+    lines.push(...after);
+    lines.push(b.role === "death" && !rate ? "급부 발생자 — 탈퇴자 전부가 급부 대상이다" : after.length ? "급부 발생자 × 발생 시점 현가" : "급부 발생자",
+      `C_{x+t} = ${after.length ? "a_{x+t}·" : ""}l${sup}_{x+t}·${ev}${half}·v^{t+½}`);
+    lines.push(b.maturity ? `보험금 현가의 누계 — 만기까지 남으면 보장금액 × ${b.maturity}` : "보험금 현가의 누계",
+      `M_{x+t} = Σ_{u=t}^{n−1} S_u·C_{x+u}${b.maturity ? ` + ${b.maturity}·D_{x+n}` : ""}`);
     if (survival) {
       lines.push("생존 지급 시점의 배수", `E_t = ${b.points!.map((p) => `if( t = ${p.age} − x, ${p.multiple}, 0 )`).join(" + ")}`,
         "보험금 현가 (PVB) — 보장금액 1원당", "PVB = M_x + Σ_{u=0}^{n} E_u·D_{x+u}");
@@ -476,6 +549,7 @@ export function pvbLines(spec: MethodSpec, models: BenefitModel[]): string[] {
   const lineOf = (text: string | undefined, head: string) => text?.split("\n").find((l) => l.startsWith(head));
   const sLine = (text?: string) => lineOf(text, "S_t =");
   const at = (mo: number) => (!mo ? "M_x" : `M_{x+${mo % 3 === 0 ? String(mo / 12) : `${mo}/12`}}`);
+  const symOf = rateSymbols(spec);
   const special: string[] = [];
   const terms = models.map((m) => {
     // 정액(일당 등)은 배수 없이. 적립형은 보장금액 1원당(배수는 위험보험료 식 P^{위험} = 배수 × P 에서 곱한다)
@@ -488,6 +562,12 @@ export function pvbLines(spec: MethodSpec, models: BenefitModel[]): string[] {
     const mLine = lineOf(own?.text, "M_{x+t} =");
     if (mLine && mLine !== lineOf(m.lines.join("\n"), "M_{x+t} =")) {
       special.push(b.name, ...(s && s !== sLine(m.lines.join("\n")) ? [s] : []), mLine);
+      return `${k}M_x`;
+    }
+    // 발생후 보장 · 만기 지급 — 발생 시점 현가 a 와 급부 발생자 C · 누계 M 을 그대로 싣고 PVB 는 M_x (면책·삭감은 S_u 에)
+    if (!own && (afterLines(b, symOf).length || b.maturity)) {
+      const auto = m.lines.join("\n"), S = sLine(auto);
+      special.push(b.name, ...afterLines(b, symOf), ...(S && S !== "S_t = 1" ? [S] : []), lineOf(auto, "C_{x+t} =")!, lineOf(auto, "M_{x+t} =")!);
       return `${k}M_x`;
     }
     if (b.steps?.length || b.points?.length || (s && s !== sLine(m.lines.join("\n")))) {
@@ -531,7 +611,7 @@ export function commonModels(spec: MethodSpec): { key: string; section: string; 
 }
 
 /** 담보 칸 — 보험금의 현가 식과 산출방법서 담보 표가 이 칸들에 기댄다 */
-export const BENEFIT_FIELDS = ["name", "unit", "role", "endAge", "multiple", "base", "amount", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "survivorId", "exitRateIds", "rateId"] as const;
+export const BENEFIT_FIELDS = ["name", "unit", "role", "endAge", "multiple", "base", "amount", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "survivorId", "exitRateIds", "rateId", "after", "maturity"] as const;
 
 // ── 산출방법서에 실을 식 ─────────────────────────────────────────────────────
 export function generateFormulas(spec: MethodSpec): FormulaSpec[] {
