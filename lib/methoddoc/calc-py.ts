@@ -25,8 +25,9 @@ const NAME_MAP: Record<string, string> = {
 };
 export function pyName(sym: string): string {
   if (NAME_MAP[sym]) return NAME_MAP[sym];
-  return sym.replace(/′/g, "p").replace(/\*/g, "star").replace(/\^\{\((\d+)\)\}/g, "_$1").replace(/[₀-₉]/g, (c) => String(c.charCodeAt(0) - 0x2080))
-    .replace(/[{}^]/g, "").replace(/[^A-Za-z0-9_]/g, "_");
+  // 한글은 그대로 둔다(파이썬 3 이름에 쓸 수 있다) — 지우면 C^{(사망)} · C^{(진단)} 이 같은 이름이 된다
+  return sym.replace(/′/g, "p").replace(/\*/g, "star").replace(/\^\{\(([^)]+)\)\}/g, "_$1").replace(/[₀-₉]/g, (c) => String(c.charCodeAt(0) - 0x2080))
+    .replace(/[{}^]/g, "").replace(/[^A-Za-z0-9_가-힣]/g, "_");
 }
 
 interface Ctx { series: Set<string>; scalars: Set<string>; known: Set<string> }

@@ -412,7 +412,8 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
     return spec.rates.map((r) => r.id).filter((id) => out.includes(id));
   };
   for (const t of doc.tables.filter((x) => x.head.map(key).join("|") === "기호|이름|식")) for (const r of t.rows) {
-    const [lhs, rhs] = (r[2] ?? "").split("=");
+    const cell = r[2] ?? "", eq = cell.indexOf("=");            // 첫 "=" 만 — 식 안의 if( t = 0, … ) 에서 자르지 않게
+    const lhs = eq < 0 ? cell : cell.slice(0, eq), rhs = eq < 0 ? "" : cell.slice(eq + 1);
     const sym = lhs ? symsIn(lhs).find((x) => (x.letter === "Q" || x.letter === "R") && x.n) : undefined;
     if (!sym || !rhs) continue;
     combos.set(symKey(sym), { j: Number(sym.n), ids: idsOf(rhs), name: (r[1] ?? "").trim() || undefined, line: (r[2] ?? "").trim() });
