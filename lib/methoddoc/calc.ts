@@ -978,3 +978,19 @@ export function sheetsByUnit(calc: CalcSheets): { unit: string; sheets: CalcShee
     return { unit, sheets, premium: sheets.reduce((a, s) => a + s.premium, 0), per100k: sheets.reduce((a, s) => a + s.per100k, 0) };
   });
 }
+
+/** 연도별 납입누계 · 책임준비금 · 해약환급금(원) — 보장마다 1원당 값 × 보장금액을 더한다(보험료 산출 창의 그래프 · 표). 적립형은 computeSavings 의 줄을 쓴다 */
+export function yearRows(calc: CalcSheets): { t: number; age: number; paid: number; reserve: number; surrender: number }[] {
+  const sheets = calc.sheets.filter((sh) => !sh.error && !sh.savings);
+  const N = Math.max(0, ...sheets.map((sh) => sh.n));
+  const rows = Array.from({ length: sheets.length ? N + 1 : 0 }, (_, t) => ({ t, age: calc.contract.age + t, paid: 0, reserve: 0, surrender: 0 }));
+  for (const sh of sheets) {
+    const col = (s: string) => sh.cols.find((x) => x.sym === s)?.values ?? [];
+    const [V, W, P] = [col("V"), col("W"), col("납입누계")];
+    for (const r of rows) {
+      r.paid += (P[Math.min(r.t, sh.n)] ?? 0) * sh.amount;   // 보장이 먼저 끝나도 낸 보험료는 남는다
+      if (r.t <= sh.n) { r.reserve += (V[r.t] ?? 0) * sh.amount; r.surrender += (W[r.t] ?? 0) * sh.amount; }
+    }
+  }
+  return rows;
+}

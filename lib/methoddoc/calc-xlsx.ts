@@ -125,7 +125,7 @@ const ALL_ROWS: { key: string; label: string; fmt: number }[] = [
 ];
 /** 적립형의 결과 칸 — 기간 · 보장부분 순보험료(N* · PVB · P) · 위험보험료 */
 const SAVINGS_ROWS = ["n", "m", "N*", "PVB", "P", "P^{위험}"];
-const INPUT_NAME: Record<string, string> = { alphaS: "α_S", alphaP: "α_P", betaS: "β_S", betaG: "β_G", betaPrime: "β′", gamma: "γ", alpha: "α", beta: "β", i_std: "i_std", alphaPrime: "α′", j_pub: "j^{공시}", base_premium: "기본보험료", S_won: "보장금액" };
+export const INPUT_NAME: Record<string, string> = { alphaS: "α_S", alphaP: "α_P", betaS: "β_S", betaG: "β_G", betaPrime: "β′", gamma: "γ", alpha: "α", beta: "β", i_std: "i_std", alphaPrime: "α′", j_pub: "j^{공시}", base_premium: "기본보험료", S_won: "보장금액" };
 
 /**
  * 계약 단위 한 장 — 왼쪽 A·B 에 공통 계약·기초율(값), D 부터 표(위험률·현가율은 공통, 담보마다 구역), 맨 오른쪽에 결과.
@@ -309,11 +309,16 @@ export function workbookResults(calc: CalcSheets, book: string[][][]): { values:
 /**
  * 지금 조건·계약으로 만든 계산 과정을 엑셀 파일로 — 계약 단위마다 한 장(주계약 · 특약1 …). 담보가 여럿이면 한 장에 나란히.
  */
-export function calcWorkbook(spec: MethodSpec, contract: CalcContract): Uint8Array {
-  const calc = calcSheets(spec, contract);
+export function calcWorkbook(spec: MethodSpec, contract: CalcContract, calc: CalcSheets = calcSheets(spec, contract)): Uint8Array {
+  const { sheets, names } = calcBook(spec, calc);
+  return writeXlsx(sheets, names);
+}
+
+/** 엑셀 파일에 쓸 장과 이름 — 계산 결과 창의 [엑셀] 탭이 같은 장을 그대로 미리 보인다 */
+export function calcBook(spec: MethodSpec, calc: CalcSheets): { sheets: XSheet[]; names: XName[] } {
   const names: XName[] = [];
   const units = sheetsByUnit(calc).map((u) => ({ ...u, sheets: u.sheets.filter((s) => !s.error) })).filter((u) => u.sheets.length);
   const sheets = units.map((u, i) => unitSheet(u.unit, u.sheets, i, names));
-  if (!sheets.length) return writeXlsx([{ name: "보험료", rows: [[spec.meta.productName || "상품", "계산할 담보가 없습니다"]] }]);
-  return writeXlsx(sheets, names);
+  if (!sheets.length) return { sheets: [{ name: "보험료", rows: [[spec.meta.productName || "상품", "계산할 담보가 없습니다"]] }], names: [] };
+  return { sheets, names };
 }
