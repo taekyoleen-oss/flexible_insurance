@@ -376,7 +376,8 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
   const cells = (t: Seg, k: string) => t.filter(([x]) => x === k).map(([, v]) => v);
   // 표 경계가 아니라 행의 흐름으로 나눈다 — PDF 는 문단만 사이에 둔 표들을 한 표로 이어 읽는다.
   // 유지자 = (계약 단위) · (질병 발생률) · 대상 위험률 · 계산기수 · 현가누계 / 보험금 = (계약 단위) · 대상자수 · 계산기수 · 계산기수
-  const ROW_KEYS = ["계약단위", "질병발생률", "대상위험률", "계산기수", "현가누계", "대상자수", "현가및누계"];
+  // 발생후 보장이 든 보험금은 계산기수와 현가 및 누계 사이에 발생자의 현가 · 발생후 생존 · 발생후 사망 · 함께 묶는 급부 행이 있다(식만 — 조건은 보장 표에서 읽는다)
+  const ROW_KEYS = ["계약단위", "질병발생률", "대상위험률", "계산기수", "현가누계", "대상자수", "현가및누계", "발생자의현가", "발생후생존", "발생후사망", "함께묶는급부"];
   const keepTabs: Seg[] = [], benTabs: Seg[] = [];
   let seg: Seg = [];
   for (const r of doc.tables.flatMap((t) => [t.head, ...t.rows])) {
@@ -522,9 +523,25 @@ function readV8(doc: ExtractedDoc, spec: MethodSpec, evidence: Evidence[], warni
       const lost = qs.filter((_, k) => !ids[k]);
       if (lost.length) warnings.push(`보장 "${name}" 의 발생후 사망률 ${lost.join(" · ")} 에 맞는 위험률이 가.(2) 예정위험률 표에 없습니다`);
       b.after = { rateIds: ids.filter((x): x is string => !!x) };
-      const ratio = at("생존보장"), mult = at("사망보장배수"), per = at("사망보장기간");
-      if (!none(ratio)) b.after.live = { ratio: parseRate(ratio) ?? 0, fixed: yrs(at("확정기간")) ?? 0, years: yrs(at("생존기간")) ?? 0 };
+      const ratio = at("생존보장"), mult = at("사망보장배수"), per = at("사망보장기간"), lump = at("일시금");
+      if (!none(lump) && Number(lump.replace(/배$/, ""))) b.after.lump = Number(lump.replace(/배$/, ""));
+      if (/5\/8/.test(at("발생시점"))) b.after.at = "5/8";
+      if (!none(ratio)) b.after.live = { ratio: parseRate(ratio.replace(/매[월년]/, "")) ?? 0, fixed: yrs(at("확정기간")) ?? 0, years: yrs(at("생존기간")) ?? 0, ...(/매년/.test(ratio) ? { freq: "year" as const } : {}) };
       if (!none(mult)) { const y = /보험기간/.test(per) ? undefined : yrs(per); b.after.death = { multiple: Number(mult.replace(/배$/, "")) || 0, ...(y !== undefined ? { years: y } : {}) }; }
+      if (/삭감분/.test(per)) b.after.refund = true;
+    }
+  }
+  // 함께 묶는 급부 표 — 보장 이름으로 잇는다. 대상자수 l^{(k)} → 유지자 sk, 대상 위험률은 위험률 기호 · 합성 기호
+  for (const t of doc.tables.filter((x) => key(x.head[0] ?? "") === "보장" && x.head.some((h) => key(h) === "급부"))) {
+    const h = t.head.map(key);
+    for (const r of t.rows) {
+      const at = (k: string) => { const c = h.findIndex((x) => x.startsWith(k)); return c >= 0 ? (r[c] ?? "").trim() : ""; };
+      const name = at("보장"), b = spec.benefits.find((x) => x.name === name);
+      if (!b) { if (name) warnings.push(`함께 묶는 급부 표의 "${name}" 에 맞는 보장이 없습니다 — 보장 표의 구분과 같은 이름으로 적으세요`); continue; }
+      const k = kOf(at("대상자수"), /l_x\+t\^\((\d+)\)/), x = symsIn(at("대상위험률"))[0];
+      const rateId = x && (combos.has(symKey(x)) ? `c${combos.get(symKey(x))!.j}` : rateOfSym(x));
+      if (!rateId) { warnings.push(`보장 "${name}" 의 함께 묶는 급부 "${at("급부")}" 의 대상 위험률 ${at("대상위험률")} 에 맞는 위험률이 없습니다`); continue; }
+      (b.parts ??= []).push({ name: at("급부") || `급부 ${(b.parts?.length ?? 0) + 1}`, ...(k ? { survivorId: `s${k}` } : {}), rateId, ratio: Number(at("배수").replace(/배$/, "")) || 1, ...(/절반/.test(at("발생과")) ? { half: true } : {}) });
     }
   }
   // 보험기간을 적지 않은 보장은 가입 조건의 그 계약 단위 보험기간(하나일 때)

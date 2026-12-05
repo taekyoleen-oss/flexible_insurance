@@ -1,4 +1,4 @@
-import { amountLabel, benefitModels, comboModels, daysLabel, pvbLines, rateSymbols, survivorModels, type BenefitModel } from "./formulas";
+import { amountLabel, benefitModels, comboModels, daysLabel, flowAfter, isFlow, pvbLines, rateSymbols, survivorModels, type BenefitModel } from "./formulas";
 import { guaranteeLabels, SAVE_AV, SAVE_PAYOUT, SAVE_PREMIUM } from "./savings";
 import { coverTerms, endAgeLabel, hasContract, hasProduct, RATE_ROLE_LABEL, unitNames, unitOf, type ExpenseItem, type MethodSpec, type ProductInfo, type RateRef, type Sex } from "./spec";
 
@@ -380,6 +380,16 @@ export function renderMethodDoc(spec: MethodSpec, opt: RenderOptions = {}): DocS
     }), ...(part === MAIN_PART ? formulaBlocks(extraOf(list, (k) => k.startsWith("surv:"))) : [])];
   };
 
+  const flowRows = (m: BenefitModel, at: (...k: string[]) => string): [string[], string][] => {
+    const line = (head: string) => m.lines.find((l) => l.startsWith(head));
+    const rows: [string, string | undefined][] = [
+      ["발생자의 현가", line("C^{(발생)}_{x+t} =")], ["발생후 생존", line("C^{(생존)}_{x+t} =")], ["발생후 사망", line("C^{(사망)}_{x+t} =")],
+      ...(m.parts ?? []).map((p): [string, string | undefined] => ["함께 묶는 급부", line(`${p.sym}_{x+t} =`)]),
+      ["현가 및 누계", `${line("C_{x+t} =")} · M_{x+t} = Σ_{u≥t} C_{x+u}`],
+    ];
+    return rows.filter((r): r is [string, string] => !!r[1]).map(([k, v]) => [[k, v], at(k === "함께 묶는 급부" ? "parts" : "after")]);
+  };
+
   const benefitBlocks = (part: string): DocBlock[] => {
     const list = benList;
     return [
@@ -394,7 +404,8 @@ export function renderMethodDoc(spec: MethodSpec, opt: RenderOptions = {}): DocS
           ...(b.unit ? [[["계약 단위", b.unit], at("unit")] as [string[], string]] : []),
           [["대상자수", `l${sup}_{x+t}`], at("survivorId", "exitRateIds")],
           [["계산기수", `d${sup}_{x+t} = l${sup}_{x+t} × ${m.ev}`], [at("rateId", "role"), ...(m.combo ? [`combo:${m.combo.combo.id}`] : [])].join("|")],
-          [["현가 및 누계", `C_{x+t} = d${sup}_{x+t} × v^{t+½} · M_{x+t} = Σ_{u≥t} C_{x+u}`], at()],
+          // 강의 「보장별」 순서 — 발생자의 현가 → 발생후 생존 · 발생후 사망 → 함께 묶는 급부 → 합계(식은 보험금 식 그대로)
+          ...(isFlow(b) ? flowRows(m, at) : [[["현가 및 누계", `C_{x+t} = d${sup}_{x+t} × v^{t+½} · M_{x+t} = Σ_{u≥t} C_{x+u}`], at()] as [string[], string]]),
         ];
         return [
           { t: "p", text: `(${n + 1}) ${b.name}`, path: at("name") },
@@ -431,24 +442,33 @@ export function renderMethodDoc(spec: MethodSpec, opt: RenderOptions = {}): DocS
         ...(baseCol ? [b.base === "premium" ? (sv ? "기본보험료" : "보험료") : "가입금액"] : []),
         b.multiple !== undefined ? b.multiple : amountLabel(b), daysLabel(c.wait), c.reduce ? daysLabel(c.reduce) : "—", c.reduce ? pct(c.ratio) : "—",
         ...(matCol ? [b.maturity ?? "—"] : []),
-      ], ["name", "multiple", "base", "amount", "endAge", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "maturity", "after"].map((k) => `benefits[${i}].${k}`).concat("formula:cover").join("|")];
+      ], ["name", "multiple", "base", "amount", "endAge", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "maturity", "after", "parts"].map((k) => `benefits[${i}].${k}`).concat("formula:cover").join("|")];
     });
-    // 발생후 보장 — 발생 때 한 번에 주지 않고 발생 뒤 살아 있으면 매월(생존보장: 확정기간 + 생존기간) · 사망하면(사망보장: 보험기간 또는 발생 뒤 N년) 준다
-    const afters = bens.filter((m) => m.b.after && (m.b.after.live || m.b.after.death));
+    // 발생후 보장 — 발생 때 일시금 · 발생 뒤 살아 있으면 매월 또는 매년(생존보장: 확정기간 + 생존기간) · 사망하면(사망보장: 보험기간 또는 발생 뒤 N년) 준다
+    const afters = bens.filter((m) => flowAfter(m.b));
+    const lumpCol = afters.some((m) => m.b.after!.lump), atCol = afters.some((m) => m.b.after!.at);
     const syms = rateSymbols(spec);
     const afterRows: [(string | number)[], string][] = afters.map((m) => {
-      const { live, death, rateIds } = m.b.after!;
+      const { lump, at, live, death, refund, rateIds } = m.b.after!;
       return [[
-        m.b.name, live ? `${Math.round(live.ratio * 1e6) / 1e4}%` : "—", live ? `${live.fixed}년` : "—", live ? `${live.years}년` : "—",
-        death ? death.multiple : "—", death ? (death.years === undefined ? "보험기간" : `발생 뒤 ${death.years}년`) : "—",
+        m.b.name, ...(lumpCol ? [lump ?? "—"] : []), ...(atCol ? [at === "5/8" ? "첫해 5/8년" : "연도 가운데"] : []),
+        live ? `${live.freq === "year" ? "매년" : "매월"} ${Math.round(live.ratio * 1e6) / 1e4}%` : "—", live ? `${live.fixed}년` : "—", live ? `${live.years}년` : "—",
+        death ? death.multiple : "—", death ? `${death.years === undefined ? "보험기간" : `발생 뒤 ${death.years}년`}${refund ? " · 삭감분 함께" : ""}` : "—",
         rateIds.map((id) => syms.get(id) ?? id).join(" · ") || "—",
       ], `benefits[${m.idx}].after|formula:cover`];
     });
+    // 함께 묶는 급부 — 같은 보험료로 함께 내는 급부(대상자수 × 대상 위험률 × 배수)
+    const partRows: [(string | number)[], string][] = bens.flatMap((m) => (m.parts ?? []).map((p, k): [(string | number)[], string] => [
+      [m.b.name, p.name, `l^{(${p.k})}_{x+t}`, p.rate, m.b.parts![k].ratio, m.b.parts![k].half ? "절반 뺌" : "—"], `benefits[${m.idx}].parts|formula:cover`]));
     return [
       table(["구분", ...(unitCol ? ["계약 단위"] : []), ...(endCol ? ["보험기간"] : []), ...(baseCol ? ["보장금액 기준"] : []), "보장금액 배수", "면책", "삭감기간", "삭감 시 지급률", ...(matCol ? ["만기 지급 배수"] : [])], rows),
       ...(afters.length ? [
-        { t: "p" as const, text: "발생후 보장 — 발생 뒤 살아 있으면 매월(생존보장: 확정기간은 생사와 상관없이, 생존기간은 살아 있을 때만) · 사망하면(사망보장) 준다", path: afterRows.map((r) => r[1]).join("|") },
-        table(["구분", "생존보장 지급률(매월)", "확정기간", "생존기간", "사망보장 배수", "사망보장 기간", "발생후 사망률"], afterRows),
+        { t: "p" as const, text: "발생후 보장 — 발생 때 일시금을 주고, 발생 뒤 살아 있으면 매월 또는 매년(생존보장: 확정기간은 생사와 상관없이, 생존기간은 살아 있을 때만) · 사망하면(사망보장) 준다", path: afterRows.map((r) => r[1]).join("|") },
+        table(["구분", ...(lumpCol ? ["일시금 배수"] : []), ...(atCol ? ["발생 시점"] : []), "생존보장 지급률", "확정기간", "생존기간", "사망보장 배수", "사망보장 기간", "발생후 사망률"], afterRows),
+      ] : []),
+      ...(partRows.length ? [
+        { t: "p" as const, text: "함께 묶는 급부 — 같은 보험료로 함께 내는 급부(대상자수 × 대상 위험률 × 배수, 이 보장의 발생과 같은 해 겹치는 몫은 절반을 뺀다)", path: partRows.map((r) => r[1]).join("|") },
+        table(["보장", "급부", "대상자수", "대상 위험률", "배수", "발생과 겹치는 몫"], partRows),
       ] : []),
       // 보험금의 현가 — 위 표의 배수·면책·삭감으로 M 의 차를 적는다(PVB = 1·M_x · 0.5·( M_{x+0.25} − M_{x+n} ) …).
       // 식 제목을 달지 않는다(문서를 되읽을 때 사람이 고친 식으로 들이지 않게 — 계산은 보험금 식의 S_t 로 한다)

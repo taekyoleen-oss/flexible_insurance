@@ -359,6 +359,8 @@ export interface BenefitModel {
    * 계산 표(calc.ts `calcSheets`)가 생존자수와 나란히 보여 주려고 쓴다.
    */
   payout: string;
+  /** 함께 묶는 급부 — 급부 이름 · 현가 기호 C^{(이름)} · 대상자수 lx(k) · 대상 위험률 기호 (산출방법서 마. 보장의 표) */
+  parts?: { name: string; sym: string; k: number; rate: string }[];
 }
 
 /** 면책 개월 — 계산하는 앱(자유설계보험)과 같은 환산(30.4일 = 1개월) */
@@ -414,32 +416,39 @@ export const waitLabel = (b: BenefitSpec) => {
 /** 발생후 보장 표기 — 생존보장 "매월 10% · 확정 5년 + 생존 5년" · 사망보장 "1배 · 보험기간" */
 export const afterLiveLabel = (b: BenefitSpec) => {
   const l = b.after?.live;
-  return l ? `매월 ${Math.round(l.ratio * 1e6) / 1e4}% · 확정 ${l.fixed}년 + 생존 ${l.years}년` : "";
+  return l ? `${l.freq === "year" ? "매년" : "매월"} ${Math.round(l.ratio * 1e6) / 1e4}% · 확정 ${l.fixed}년 + 생존 ${l.years}년` : "";
 };
 export const afterDeathLabel = (b: BenefitSpec) => {
   const d = b.after?.death;
-  return d ? `${d.multiple}배 · ${d.years === undefined ? "보험기간" : `발생 뒤 ${d.years}년`}` : "";
+  return d ? `${d.multiple}배 · ${d.years === undefined ? "보험기간" : `발생 뒤 ${d.years}년`}${b.after?.refund ? " · 삭감분 함께" : ""}` : "";
 };
+/** 발생후 보장이 든 보장 — 일시금 · 생존보장 · 사망보장 가운데 하나라도 있으면(없는 after 는 없는 것으로 본다) */
+export const flowAfter = (b: BenefitSpec) => (b.after && (b.after.lump || b.after.live || b.after.death) ? b.after : undefined);
+/** 급부 현가를 강의 순서로 쌓는 보장 — 발생후 보장이나 함께 묶는 급부가 있을 때 */
+export const isFlow = (b: BenefitSpec) => !!(flowAfter(b) || b.parts?.length);
 
 /**
- * 발생후 보장 → 보장금액 1원의 발생 시점 현가 a 의 식(설명 줄 · 식 줄이 번갈아). 진단 나이 x+t 의 발생후 사망률을 쓴다 —
+ * 발생후 보장 → 발생 시점 현가의 식(설명 줄 · 식 줄이 번갈아). 진단 나이 x+t 의 발생후 사망률을 쓴다 —
  * 경과 s 년은 그 열(qd{s}_{x+t}), 마지막 열 U 뒤는 종국이라 진단 나이부터 나이를 따라 읽는다(qd{U}_{x+t+s−U}).
- * 생존보장: h = 월초 지급 1년분의 단리 현가, 확정 F 년은 Σ v^r, 그 뒤 L 년은 경과 r 년까지 살아 있을 비율 p_r 을 곱한다.
- * 사망보장: A{r} = 경과 r 년에 살아 있는 사람의 사망보험금 1원 현가 — 마지막 열은 종국 기수(l · D · C · M^{(종국)})로, 그 앞은 거슬러.
+ * 생존보장 a^{(생존)}: 매월이면 h = 월초 지급 1년분의 단리 현가를 곱한다(매년은 발생 때 첫 회 · 해마다 한 번).
+ *   확정 F 년은 Σ v^r, 그 뒤 L 년은 경과 r 년까지 살아 있을 비율 p_r 을 곱한다 — 생존자를 센다(생활비암).
+ * 사망보장 A0: A{r} = 경과 r 년에 살아 있는 사람의 사망보험금 1원 현가 — 마지막 열은 종국 기수(l · D · C · M^{(종국)})로, 그 앞은 거슬러.
+ *   사망자를 센다(리필) — 같은 발생자 집단 · 같은 할인, 세는 사람만 다르다.
  */
-export function afterLines(b: BenefitSpec, symOf: Map<string, string>): string[] {
-  const af = b.after;
-  if (!af || (!af.live && !af.death)) return [];
+export function afterLines(b: BenefitSpec, symOf: Map<string, string>): { live: string[]; death: string[] } {
+  const af = flowAfter(b);
+  const live: string[] = [], death: string[] = [];
+  if (!af) return { live, death };
   const qs = af.rateIds.map((id) => symOf.get(id) ?? id), U = qs.length - 1;
   // ponytail: 종국 열을 x+n 너머로 읽을 일(생존기간이 길거나 사망보장 "발생 뒤 N년"이 보험기간을 넘을 때)은 x+n 에서 멈춘다 — 위험률 계열이 x+n 까지라서. 넘는 몫이 크면 계열을 늘린다
   const qd = (s: number) => (s <= U ? at(qs[s]) : `${qs[U]}_{x+min(t+${s - U},n)}`);
   const pow = (k: number) => (k >= 10 ? `{${k}}` : String(k));
-  const lines: string[] = [], terms: string[] = [];
   if (af.live) {
-    const { ratio, years: L } = af.live;
+    const lines = live;
+    const { ratio, years: L } = af.live, year = af.live.freq === "year";
     // 발생후 사망률이 없으면 생존기간도 확정과 같다
     const F = U < 0 ? af.live.fixed + L : af.live.fixed, last = U < 0 ? F - 1 : F + L - 1;
-    lines.push("월초 지급 1년분의 현가 — 매월 초 지급, 한 해 안은 단리", "h = Σ_{j=0}^{11} 1/( 1 + j/12·i )");
+    if (!year) lines.push("월초 지급 1년분의 현가 — 매월 초 지급, 한 해 안은 단리", "h = Σ_{j=0}^{11} 1/( 1 + j/12·i )");
     const head = Math.max(F, 1);                                   // 생존 비율 p 는 이 해부터(경과 0 년은 늘 살아 있다)
     const fixed = F >= 2 ? `Σ_{r=0}^${pow(F - 1)} v^r` : F === 1 || last >= 0 ? "1" : "";
     const surv: string[] = [];
@@ -451,12 +460,15 @@ export function afterLines(b: BenefitSpec, symOf: Map<string, string>): string[]
       }
     }
     const parts = [fixed, ...surv].filter(Boolean);
-    if (parts.length) terms.push(`${ratio}·h·( ${parts.join(" + ")} )`);
+    if (parts.length) {
+      lines.push(`발생후 생존보장 — 발생 시점 보장금액 1원의 생활비 현가 (${afterLiveLabel(b)})`, `a^{(생존)}_{x+t} = ${ratio}·${year ? "" : "h·"}( ${parts.join(" + ")} )`);
+    } else lines.length = 0;
   }
   if (af.death && U >= 0) {
-    const { multiple, years: N } = af.death;
+    const lines = death;
+    const { years: N } = af.death;
     const policy = N === undefined;
-    lines.push(`발생 뒤 사망보험금 1원의 경과 r 년 시점 현가 — ${policy ? "보험기간 끝까지" : `발생 뒤 ${N}년까지`}`);
+    lines.push(`발생후 사망보장 — 발생 뒤 사망보험금 1원의 경과 r 년 시점 현가 (${policy ? "보험기간 끝까지" : `발생 뒤 ${N}년까지`})`);
     const step = (r: number) => `${qd(r)}·v^{½} + ( 1 − ${qd(r)} )·v·A${r + 1}_{x+t}`;
     let top: number;
     if (!policy && N! <= U + 1) {
@@ -472,11 +484,60 @@ export function afterLines(b: BenefitSpec, symOf: Map<string, string>): string[]
     }
     if (top > 0) lines.push(`경과 ${top - 1}년부터 0년까지 거슬러 — 그 해 사망하면 연도 가운데 1, 살면 다음 경과의 현가`);
     for (let r = top - 1; r >= 0; r--) lines.push(`A${r}_{x+t} = ${policy && r ? `if( t + ${r} < n, ${step(r)}, 0 )` : step(r)}`);
-    terms.push(`${multiple === 1 ? "" : `${multiple}·`}A0_{x+t}`);
   }
-  if (!terms.length) return [];
-  return [...lines, `발생 시점 보장금액 1원의 현가 — ${[afterLiveLabel(b) && `생존보장 ${afterLiveLabel(b)}`, afterDeathLabel(b) && U >= 0 && `사망보장 ${afterDeathLabel(b)}`].filter(Boolean).join(" · ")}`,
-    `a_{x+t} = ${terms.join(" + ")}`];
+  return { live, death };
+}
+
+/** 함께 묶는 급부의 기호 이름 — 이름의 글자만(겹치거나 비면 급부 i) · C^{(이름)} */
+export const partSyms = (b: BenefitSpec) => {
+  const used = new Set(["발생", "생존", "사망"]);
+  return (b.parts ?? []).map((p, i) => {
+    let nm = p.name.replace(/[^가-힣A-Za-z0-9]/g, "");
+    if (!nm || used.has(nm) || !/[가-힣A-Za-z]/.test(nm)) nm = `급부${i + 1}`;
+    used.add(nm);
+    return `C^{(${nm})}`;
+  });
+};
+
+/**
+ * 강의 「보장별」 순서로 급부 현가를 쌓는다(사용자 요청 2026-12-05):
+ *   발생자수 d → 발생자의 현가 C^{(발생)} → 발생후 생존보장 C^{(생존)} = C^{(발생)}·a^{(생존)} (생존자를 센다 — 생활비)
+ *   → 발생후 사망보장 C^{(사망)} = C^{(발생)}·A0 (사망자를 센다 — 리필) → 함께 묶는 급부 C^{(이름)} → 합계 C.
+ * 면책·삭감 S_t 는 발생 때 주는 것(일시금 · 생존보장 · 사망보장)에 곱하고, 함께 묶는 급부에는 곱하지 않는다.
+ * 선지급형(refund)은 덜 준 일시금 1 − S_t 를 발생 뒤 사망 때 준다 — 사망보장은 S_t 밖에서 ( 배수 + 일시금·( 1 − S_t ) ).
+ */
+function flowLines(b: BenefitSpec, x: { sup: string; ev: string; half: string; survivor: SurvivorModel; survs: SurvivorModel[]; combos: ComboModel[]; symOf: Map<string, string>; defined: (c: ComboUse) => boolean }): { lines: string[]; refs: NonNullable<BenefitModel["parts"]> } {
+  const af = flowAfter(b), lump = af ? af.lump ?? 0 : 1, first = af?.at === "5/8";
+  const { live, death } = afterLines(b, x.symOf);
+  const k = (m: number) => (m === 1 ? "" : `${m}·`);
+  const lines = [
+    "발생자수 — 대상자수 × 대상 위험률", `d_{x+t} = l${x.sup}_{x+t}·${x.ev}${x.half}`,
+    first ? "발생자의 현가 — 연도 가운데 발생, 첫해는 면책 뒤 남은 3/4 의 가운데(5/8년)" : "발생자의 현가 — 연도 가운데 발생",
+    `C^{(발생)}_{x+t} = d_{x+t}·${first ? "if( t = 0, v^{5/8}, v^{t+½} )" : "v^{t+½}"}`,
+  ];
+  if (live.length) lines.push(...live, "발생후 생존보장의 현가 — 발생자 가운데 살아 있는 사람에게 준다", "C^{(생존)}_{x+t} = C^{(발생)}_{x+t}·a^{(생존)}_{x+t}");
+  if (death.length) lines.push(...death, "발생후 사망보장의 현가 — 발생자 가운데 사망하는 사람에게 준다", "C^{(사망)}_{x+t} = C^{(발생)}_{x+t}·A0_{x+t}");
+  const names = partSyms(b), refs: NonNullable<BenefitModel["parts"]> = [];
+  const parts = (b.parts ?? []).map((p, i) => {
+    const sv = x.survs.find((s) => s.id === p.survivorId) ?? x.survivor;
+    const cb = x.combos.find((c) => c.id === p.rateId), use: ComboUse | undefined = cb ? { combo: cb, sym: cb.sym, lines: cb.lines } : undefined;
+    if (use && !x.defined(use) && !sv.combo?.lines.some((l) => l.startsWith(`${use.sym}_{x+t} =`))) lines.push(`위험률 합성 (${cb!.j}) ${cb!.label}`, ...use.lines);
+    const rate = at(use ? use.sym : x.symOf.get(p.rateId) ?? p.rateId);
+    refs.push({ name: p.name, sym: names[i], k: sv.k, rate });
+    const lapse = sv.lapseRate !== undefined ? "·( 1 − w_{x+t}/2 )" : "";
+    lines.push(`함께 묶는 급부 — ${p.name}: lx(${sv.k}) ${sv.label} × 위험률${p.half ? " × ( 1 − 발생률/2 ) — 이 보장의 발생과 같은 해 겹치는 몫의 절반을 뺀다" : ""} (배수 ${p.ratio})`,
+      `${names[i]}_{x+t} = l^{(${sv.k})}_{x+t}·${rate}${p.half ? `·( 1 − ${x.ev}/2 )` : ""}${lapse}·v^{t+½}`);
+    return `${k(p.ratio)}${names[i]}_{x+t}`;
+  });
+  const mult = af?.death?.multiple ?? 0, refund = !!(af?.refund && lump && death.length);
+  const inS = [lump ? `${k(lump)}C^{(발생)}_{x+t}` : "", live.length ? "C^{(생존)}_{x+t}" : "", death.length && !refund ? `${k(mult)}C^{(사망)}_{x+t}` : ""].filter(Boolean);
+  const terms = [
+    inS.length ? `S_t·${inS.length > 1 ? `( ${inS.join(" + ")} )` : inS[0]}` : "",
+    refund ? `( ${mult} + ${k(lump)}( 1 − S_t ) )·C^{(사망)}_{x+t}` : "",
+    ...parts,
+  ].filter(Boolean);
+  lines.push(`급부 현가 — 발생 때 주는 것 × 보장금액의 배수 S_t${refund ? " · 덜 준 일시금은 발생 뒤 사망 때" : ""}${parts.length ? " + 함께 묶는 급부" : ""}`, `C_{x+t} = ${terms.join(" + ") || "0"}`);
+  return { lines, refs };
 }
 
 export function benefitModels(spec: MethodSpec): BenefitModel[] {
@@ -519,20 +580,22 @@ export function benefitModels(spec: MethodSpec): BenefitModel[] {
     const survival = b.role === "other" && !!b.points?.length;
     const parts = [survival ? "0" : steps ?? "1", ...(wf && !survival ? [wf] : [])];
     lines.push(wf ? `보장금액의 배수 — ${waitLabel(b)}${b.reduceDays ? "" : `이라 그 동안은 ${b.waitPayRatio ? `${Math.round(b.waitPayRatio * 100)}% 만` : "지급하지 않는다"}`}` : "보장금액의 배수", `S_t = ${parts.join(" × ")}`);
-    // 발생후 보장 — 발생 시점 현가 a 를 급부 발생자에 곱한다
-    const after = afterLines(b, symOf);
-    lines.push(...after);
-    lines.push(b.role === "death" && !rate ? "급부 발생자 — 탈퇴자 전부가 급부 대상이다" : after.length ? "급부 발생자 × 발생 시점 현가" : "급부 발생자",
-      `C_{x+t} = ${after.length ? "a_{x+t}·" : ""}l${sup}_{x+t}·${ev}${half}·v^{t+½}`);
-    lines.push(b.maturity ? `보험금 현가의 누계 — 만기까지 남으면 보장금액 × ${b.maturity}` : "보험금 현가의 누계",
-      `M_{x+t} = Σ_{u=t}^{n−1} S_u·C_{x+u}${b.maturity ? ` + ${b.maturity}·D_{x+n}` : ""}`);
+    const flow = isFlow(b) ? flowLines(b, { sup, ev, half, survivor, survs, combos, symOf, defined: (x) => defined(x) || x.sym === combo?.sym }) : undefined;
+    if (flow) lines.push(...flow.lines);
+    else lines.push(b.role === "death" && !rate ? "급부 발생자 — 탈퇴자 전부가 급부 대상이다" : "급부 발생자",
+      `C_{x+t} = l${sup}_{x+t}·${ev}${half}·v^{t+½}`);
+    // 다른 유지자 lx(k) 의 함께 묶는 급부는 t 시점 이 보장 대상자의 몫(l ÷ l^{(k)})만 장래 누계에 센다 — 준비금 V_t = M_{x+t}/D_{x+t} 가
+    // 이미 진단받은 사람의 급부까지 지지 않게(t = 0 에서 1 이라 보험료는 그대로). ponytail: lx(k) 가 이 보장 대상자를 품을 때(lx(1) ⊇ lx(2)) 맞다
+    const other = (flow?.refs ?? []).flatMap((p, i) => (p.k === survivor.k ? [] : [`${b.parts![i].ratio === 1 ? "" : `${b.parts![i].ratio}·`}( 1 − l_{x+t}/l^{(${p.k})}_{x+t} )·Σ_{u=t}^{n−1} ${p.sym}_{x+u}`]));
+    lines.push(b.maturity ? `보험금 현가의 누계 — 만기까지 남으면 보장금액 × ${b.maturity}` : other.length ? "보험금 현가의 누계 — 다른 유지자의 함께 묶는 급부는 t 시점 이 보장 대상자의 몫(l ÷ l^{(k)})만 센다(준비금용, t = 0 에서 1)" : "보험금 현가의 누계",
+      `M_{x+t} = Σ_{u=t}^{n−1} ${isFlow(b) ? "" : "S_u·"}C_{x+u}${other.map((o) => ` − ${o}`).join("")}${b.maturity ? ` + ${b.maturity}·D_{x+n}` : ""}`);
     if (survival) {
       lines.push("생존 지급 시점의 배수", `E_t = ${b.points!.map((p) => `if( t = ${p.age} − x, ${p.multiple}, 0 )`).join(" + ")}`,
         "보험금 현가 (PVB) — 보장금액 1원당", "PVB = M_x + Σ_{u=0}^{n} E_u·D_{x+u}");
     } else lines.push("보험금 현가 (PVB) — 보장금액 1원당", "PVB = M_x");
     // 급부 위험률을 따로 정한 진단형(암수술 등)은 지급 사유가 탈퇴 사유와 달라 "소멸" 문장이 맞지 않는다
     const note = b.role === "incidence" && !b.rateId ? "진단 확정 시 지급하고 그 담보는 소멸한다." : undefined;
-    return { idx, b, survivor, pay, event, ...(combo ? { combo } : {}), ev: `${ev}${half}`, legend, lines, payout, ...(note ? { note } : {}) };
+    return { idx, b, survivor, pay, event, ...(combo ? { combo } : {}), ev: `${ev}${half}`, legend, lines, payout, ...(note ? { note } : {}), ...(flow?.refs.length ? { parts: flow.refs } : {}) };
   });
 }
 
@@ -549,7 +612,6 @@ export function pvbLines(spec: MethodSpec, models: BenefitModel[]): string[] {
   const lineOf = (text: string | undefined, head: string) => text?.split("\n").find((l) => l.startsWith(head));
   const sLine = (text?: string) => lineOf(text, "S_t =");
   const at = (mo: number) => (!mo ? "M_x" : `M_{x+${mo % 3 === 0 ? String(mo / 12) : `${mo}/12`}}`);
-  const symOf = rateSymbols(spec);
   const special: string[] = [];
   const terms = models.map((m) => {
     // 정액(일당 등)은 배수 없이. 적립형은 보장금액 1원당(배수는 위험보험료 식 P^{위험} = 배수 × P 에서 곱한다)
@@ -564,10 +626,11 @@ export function pvbLines(spec: MethodSpec, models: BenefitModel[]): string[] {
       special.push(b.name, ...(s && s !== sLine(m.lines.join("\n")) ? [s] : []), mLine);
       return `${k}M_x`;
     }
-    // 발생후 보장 · 만기 지급 — 발생 시점 현가 a 와 급부 발생자 C · 누계 M 을 그대로 싣고 PVB 는 M_x (면책·삭감은 S_u 에)
-    if (!own && (afterLines(b, symOf).length || b.maturity)) {
+    // 발생후 보장 · 함께 묶는 급부 · 만기 지급 — 보험금 식을 발생자수부터 누계 M 까지 그대로 싣고 PVB 는 M_x (면책·삭감은 C 안의 S_t 에)
+    if (!own && (isFlow(b) || b.maturity)) {
       const auto = m.lines.join("\n"), S = sLine(auto);
-      special.push(b.name, ...afterLines(b, symOf), ...(S && S !== "S_t = 1" ? [S] : []), lineOf(auto, "C_{x+t} =")!, lineOf(auto, "M_{x+t} =")!);
+      const flow = isFlow(b) ? m.lines.slice(m.lines.findIndex((l) => l.startsWith("d_{x+t} =")) - 1, m.lines.findIndex((l) => l.startsWith("C_{x+t} =")) + 1) : [lineOf(auto, "C_{x+t} =")!];
+      special.push(b.name, ...(S && S !== "S_t = 1" ? [S] : []), ...flow, lineOf(auto, "M_{x+t} =")!);
       return `${k}M_x`;
     }
     if (b.steps?.length || b.points?.length || (s && s !== sLine(m.lines.join("\n")))) {
@@ -611,7 +674,7 @@ export function commonModels(spec: MethodSpec): { key: string; section: string; 
 }
 
 /** 담보 칸 — 보험금의 현가 식과 산출방법서 담보 표가 이 칸들에 기댄다 */
-export const BENEFIT_FIELDS = ["name", "unit", "role", "endAge", "multiple", "base", "amount", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "survivorId", "exitRateIds", "rateId", "after", "maturity"] as const;
+export const BENEFIT_FIELDS = ["name", "unit", "role", "endAge", "multiple", "base", "amount", "waitDays", "waitPayRatio", "reduceDays", "reduceRatio", "survivorId", "exitRateIds", "rateId", "after", "maturity", "parts"] as const;
 
 // ── 산출방법서에 실을 식 ─────────────────────────────────────────────────────
 export function generateFormulas(spec: MethodSpec): FormulaSpec[] {

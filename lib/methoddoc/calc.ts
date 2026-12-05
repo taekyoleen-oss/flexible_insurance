@@ -754,7 +754,8 @@ export function calcSheets(spec: MethodSpec, contract: CalcContract = CALC_DEFAU
     for (const name of missing) if (!out.missingRates.includes(name)) out.missingRates.push(name);
     // 지급자수 d 는 문서의 C 식에서 v^{t+½} 를 뺀 부분이다 — 표에서만 따로 보여 준다
     // 급부 위험률이 없는 보장(보험금 식을 따로 적은 것 — g 는 자리표시)은 d 를 싣지 않는다
-    const { eqs } = parseCached(/\bg_\{/.test(bm.payout) ? text : `${text}\n${bm.payout}`);
+    // 강의 순서로 쌓은 보험금 식(발생자수부터)은 d 를 이미 적었다
+    const { eqs } = parseCached(/\bg_\{/.test(bm.payout) || text.includes("\nd_{x+t} =") ? text : `${text}\n${bm.payout}`);
     const sheet: CalcSheet = {
       id: b.id, name: b.name, unit: unitOf(b), group: `lx(${bm.survivor.k}) ${bm.survivor.label}`, n, m: pay,
       ages: Array.from({ length: n + 1 }, (_, t) => contract.age + t),

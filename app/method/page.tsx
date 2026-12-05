@@ -204,7 +204,7 @@ export default function MethodPage() {
 
       {json && (() => {
         const s = json.spec, tables = s.rates.filter((r) => r.table?.ages?.length || r.tables?.M || r.tables?.F).length;
-        const own = s.formulas.length > 0 || (s.survivors?.length ?? 0) > 0 || (s.combos?.length ?? 0) > 0;
+        const own = s.formulas.length > 0 || (s.survivors?.length ?? 0) > 0 || (s.combos?.length ?? 0) > 0 || s.benefits.some((b) => b.after || b.parts?.length);
         return (
           <>
           <SpecCalc key={json.name} spec={s} name={s.meta.productName || json.name.replace(/\.[^.]+$/, "")} />
@@ -217,7 +217,7 @@ export default function MethodPage() {
               상품 만들기 엔진으로 계산한 보험료 <b className="text-lg text-sky">{json.premium.toLocaleString("ko-KR")}원</b>
               <span className="ml-1 text-xs text-navy/55">/ 월 (계약정보 기본값 기준 — 넣은 뒤 상품 만들기 M02 에서 바꿉니다)</span>
             </p>
-            {own && <p className="mt-1 rounded bg-[#fef3c7] px-2 py-1 text-xs text-[#92400e]">이 상품은 산출방법서에 덧씌운 식 · 유지자 · 위험률 합성이 있어 상품 만들기 엔진은 그 식을 모릅니다(보장을 바꿔 보는 용도로만). 보험료의 기준은 위 &quot;산출방법서 식 그대로 계산&quot;입니다.</p>}
+            {own && <p className="mt-1 rounded bg-[#fef3c7] px-2 py-1 text-xs text-[#92400e]">이 상품은 산출방법서에 덧씌운 식 · 유지자 · 위험률 합성 · 발생후 보장 · 함께 묶는 급부가 있어 상품 만들기 엔진은 그 식을 모릅니다(보장을 바꿔 보는 용도로만). 보험료의 기준은 위 &quot;산출방법서 식 그대로 계산&quot;입니다.</p>}
             <p className="mt-1 text-xs text-navy/55">
               Life_ins_Doc_Convert_Studio 등 다른 앱이 낸 조건입니다. 검수 없이 기초율·사업비·위험률 표(시트 열)·담보를 통째로 옮겨 &quot;상품 만들기&quot; 설계를 바꿉니다. 계약정보(성별·가입나이·기간·가입금액)는 JSON 에 없으면 기본값으로 두고 상품 만들기 M02 에서 고칩니다.
               지금 설계가 필요하면 상품 만들기의 보관함에 먼저 저장하세요.

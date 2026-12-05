@@ -102,17 +102,28 @@ export interface BenefitSpec {
   survivorId?: string;
   /**
    * 발생후 보장(사용자 요청 2026-12-04) — 발생 때 한 번에 주지 않고, 발생 뒤 살아 있으면 매월(생존보장) · 사망하면(사망보장) 준다.
-   * 있으면 보장금액 1원의 발생 시점 현가 a 를 급부 발생자 C 에 곱한다(formulas.ts afterLines)
+   * 있으면 급부 현가를 발생자 → 생존보장 · 사망보장으로 나눠 쌓는다(formulas.ts flowLines)
    */
   after?: AfterSpec;
   /** 만기까지 대상자수 유지자로 남으면 보장금액 × 이 배수를 준다(만기 건강관리자금 0.3 등) — 누계 M 에 maturity·D_{x+n} */
   maturity?: number;
+  /**
+   * 함께 묶는 급부(사용자 요청 2026-12-05 — 강의 「보장별」 ① 일반 사망 · ② 미발생 사망) — 보험료를 따로 내지 않고 이 보장의 급부 현가 C 에 더한다.
+   * 급부마다 대상자수(유지자) × 대상 위험률(위험률 · 합성 id) × 배수. half 면 이 보장의 발생과 같은 해 겹치는 몫의 절반을 뺀다 — × ( 1 − 발생률/2 )
+   */
+  parts?: { name: string; survivorId?: string; rateId: string; ratio: number; half?: boolean }[];
 }
 
-/** 발생후 보장 — 보장금액 1원당 */
+/** 발생후 보장 — 보장금액 1원당. 있으면 급부 현가를 강의 순서로 쌓는다: 발생자수 d → C^{(발생)} → 생존보장 C^{(생존)} · 사망보장 C^{(사망)} → C */
 export interface AfterSpec {
-  /** 생존보장 — 매월 보장금액 × ratio 를 확정 fixed 년(생사와 상관없이) + 그 뒤 years 년(살아 있을 때만) */
-  live?: { ratio: number; fixed: number; years: number };
+  /** 발생 시 일시금 — 보장금액 × lump (없으면 0: 생활비만 주는 보장). 발생후 보장이 없는 보장은 늘 1 이다 */
+  lump?: number;
+  /** 발생 시점 — 없으면 연도 가운데(v^{t+½}), "5/8" 이면 첫해만 5/8년(90일 면책 뒤 남은 3/4 의 가운데). ponytail: 다른 첫해 시점이 필요하면 이 목록에 더한다 */
+  at?: "5/8";
+  /** 생존보장 — 매월(freq 없음) 또는 매년(year, 발생 때 첫 회) 보장금액 × ratio 를 확정 fixed 년(생사와 상관없이) + 그 뒤 years 년(살아 있을 때만) */
+  live?: { ratio: number; fixed: number; years: number; freq?: "year" };
+  /** 선지급형 — 면책·삭감으로 덜 준 일시금(1 − S_t)을 발생 뒤 사망 때 주고, 사망보장은 면책·삭감 없이 준다 */
+  refund?: boolean;
   /** 사망보장 — 발생 뒤 사망하면 보장금액 × multiple. years 가 없으면 보험기간 끝까지, 있으면 발생 뒤 그 햇수 동안 */
   death?: { multiple: number; years?: number };
   /** 발생후 사망률 — 경과 0 · 1 · … 년(진단 나이별 열). 마지막 열은 그 뒤 종국 — 진단 나이부터 한 해씩 나이를 따라 읽는다 */
